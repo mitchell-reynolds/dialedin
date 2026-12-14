@@ -39,6 +39,13 @@ fn main() {
 
     let app = tauri::Builder::default()
         .setup(|app| {
+            // A timer that naps is not much of a timer. macOS reads this
+            // preference at launch, so it applies from the second start on.
+            if cfg!(target_os = "macos") {
+                let _ = std::process::Command::new("defaults")
+                    .args(["write", &app.config().identifier, "NSAppSleepDisabled", "-bool", "YES"])
+                    .spawn();
+            }
             let data_dir = app.path().app_data_dir()?;
             let core = App::new(AppOptions {
                 data_dir,

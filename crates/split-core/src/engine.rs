@@ -1205,6 +1205,8 @@ impl Engine {
             s.status = SessionStatus::Paused;
             s.paused_since_ms = Some(self.playback.as_ref().map(|p| p.fetched_at_ms).unwrap_or(now));
             s.paused_by_user = false;
+            // Look again soon: a device that is only buffering reports this too.
+            self.soon(1_500);
         } else if s.status == SessionStatus::Paused && fresh && playing && now >= s.grace_until_ms {
             Self::resume_clock(s, now);
         }

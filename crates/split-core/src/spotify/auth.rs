@@ -196,37 +196,56 @@ pub fn parse_tokens(body: &str, old_refresh: Option<&str>, now_ms: i64) -> Resul
 }
 
 /// Serve the loopback callback until a request with the right state arrives.
+/// Each connection is handled on its own task, so a browser's idle
+/// speculative connection cannot hold up the real redirect.
 async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, AuthError> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<String, AuthError>>(4);
     loop {
-        let (mut sock, _) = listener.accept().await.map_err(|e| AuthError::Bind(e.to_string()))?;
-        let mut buf = vec![0u8; 8192];
-        let n = match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await {
-            Ok(Ok(n)) => n,
-            _ => continue,
-        };
-        let head = String::from_utf8_lossy(&buf[..n]);
-        let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-        let outcome = parse_callback(&target, state);
-        let (status, title, text) = match &outcome {
-            None => ("404 Not Found", "Split", "Nothing here."),
-            Some(Ok(_)) => ("200 OK", "Split is connected", "You can close this tab and go back to Split."),
-            Some(Err(AuthError::StateMismatch)) => {
-                ("400 Bad Request", "Sign-in did not match", "Start the sign-in again from Split.")
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (sock, _) = accepted.map_err(|e| AuthError::Bind(e.to_string()))?;
+                let tx = tx.clone();
+                let state = state.to_string();
+                tokio::spawn(async move {
+                    if let Some(outcome) = serve_one(sock, &state).await {
+                        let _ = tx.send(outcome).await;
+                    }
+                });
             }
-            Some(Err(_)) => ("200 OK", "Sign-in cancelled", "Nothing was connected. You can close this tab."),
-        };
-        let html = page(title, text);
-        let resp = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{html}",
-            html.len()
-        );
-        let _ = sock.write_all(resp.as_bytes()).await;
-        let _ = sock.shutdown().await;
-        match outcome {
-            Some(Ok(code)) => return Ok(code),
-            Some(Err(AuthError::StateMismatch)) | None => continue,
-            Some(Err(e)) => return Err(e),
+            Some(outcome) = rx.recv() => return outcome,
         }
+    }
+}
+
+/// Answer one HTTP request. Returns the sign-in outcome if this was the
+/// callback (and its state matched), `None` for anything else.
+async fn serve_one(mut sock: tokio::net::TcpStream, state: &str) -> Option<Result<String, AuthError>> {
+    let mut buf = vec![0u8; 8192];
+    let n = match tokio::time::timeout(Duration::from_secs(10), sock.read(&mut buf)).await {
+        Ok(Ok(n)) if n > 0 => n,
+        _ => return None,
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let outcome = parse_callback(&target, state);
+    let (status, title, text) = match &outcome {
+        None => ("404 Not Found", "Split", "Nothing here."),
+        Some(Ok(_)) => ("200 OK", "Split is connected", "You can close this tab and go back to Split."),
+        Some(Err(AuthError::StateMismatch)) => {
+            ("400 Bad Request", "Sign-in did not match", "Start the sign-in again from Split.")
+        }
+        Some(Err(_)) => ("200 OK", "Sign-in cancelled", "Nothing was connected. You can close this tab."),
+    };
+    let html = page(title, text);
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{html}",
+        html.len()
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
+    let _ = sock.shutdown().await;
+    match outcome {
+        Some(Err(AuthError::StateMismatch)) | None => None,
+        other => other,
     }
 }
 
