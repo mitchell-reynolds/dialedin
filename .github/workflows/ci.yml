@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (engine, UI, end to end)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Typecheck and build the UI
+        run: |
+          npm run check
+          npm run build
+      - name: Format and lint
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy -p split-core -p split-devserver --all-targets -- -D warnings
+      - name: Engine tests
+        run: cargo test -p split-core
+      - name: End to end (real UI, real engine, simulated Spotify)
+        run: |
+          cargo build -p split-devserver
+          npm run e2e
+        env:
+          SPLIT_E2E_RATE: "120"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: e2e/out

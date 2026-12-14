@@ -108,10 +108,7 @@ pub struct StackPlan {
 
 impl StackPlan {
     pub fn nominal_secs(&self) -> u64 {
-        self.entries
-            .iter()
-            .map(|e| e.split.total_secs() as u64 * e.repeat as u64)
-            .sum()
+        self.entries.iter().map(|e| e.split.total_secs() as u64 * e.repeat as u64).sum()
     }
 }
 

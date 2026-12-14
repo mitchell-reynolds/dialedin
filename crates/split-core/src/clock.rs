@@ -27,11 +27,7 @@ impl Clock {
     /// Virtual clock that starts at `base_ms` (epoch millis) and advances
     /// `rate` times faster than tokio time.
     pub fn virtual_at(base_ms: i64, rate: f64) -> Self {
-        Clock(Arc::new(Kind::Virtual {
-            base_ms,
-            base: Instant::now(),
-            rate: rate.max(0.01),
-        }))
+        Clock(Arc::new(Kind::Virtual { base_ms, base: Instant::now(), rate: rate.max(0.01) }))
     }
 
     /// Virtual clock that starts at the current wall time.
@@ -42,9 +38,7 @@ impl Clock {
     pub fn now_ms(&self) -> i64 {
         match &*self.0 {
             Kind::Wall => wall_ms(),
-            Kind::Virtual { base_ms, base, rate } => {
-                base_ms + (base.elapsed().as_secs_f64() * 1000.0 * rate) as i64
-            }
+            Kind::Virtual { base_ms, base, rate } => base_ms + (base.elapsed().as_secs_f64() * 1000.0 * rate) as i64,
         }
     }
 
@@ -64,10 +58,7 @@ impl Clock {
 }
 
 pub fn wall_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -238,20 +238,20 @@ impl Sim {
 impl State {
     /// Advance playback to `now`.
     fn settle(&mut self, now: i64) {
-        if self.playing {
-            if let Some(mut dur) = self.current.as_ref().map(|t| t.duration_ms.max(1)) {
-                let mut pos = self.pos_ms + (now - self.at_ms).max(0);
-                while pos >= dur {
-                    pos -= dur;
-                    if self.repeat != RepeatMode::Track && !self.step_next() {
-                        self.playing = false;
-                        pos = 0;
-                        break;
-                    }
-                    dur = self.current.as_ref().map(|t| t.duration_ms.max(1)).unwrap_or(1);
+        if self.playing
+            && let Some(mut dur) = self.current.as_ref().map(|t| t.duration_ms.max(1))
+        {
+            let mut pos = self.pos_ms + (now - self.at_ms).max(0);
+            while pos >= dur {
+                pos -= dur;
+                if self.repeat != RepeatMode::Track && !self.step_next() {
+                    self.playing = false;
+                    pos = 0;
+                    break;
                 }
-                self.pos_ms = pos;
+                dur = self.current.as_ref().map(|t| t.duration_ms.max(1)).unwrap_or(1);
             }
+            self.pos_ms = pos;
         }
         self.at_ms = now;
     }
@@ -391,9 +391,7 @@ impl SpotifyApi for Sim {
     }
 
     async fn queue(&self) -> Result<QueueView> {
-        self.with("", |st, _| {
-            Ok(QueueView { current: st.current.clone(), upcoming: st.upcoming(20) })
-        })
+        self.with("", |st, _| Ok(QueueView { current: st.current.clone(), upcoming: st.upcoming(20) }))
     }
 
     async fn devices(&self) -> Result<Vec<Device>> {
@@ -522,9 +520,7 @@ impl SpotifyApi for Sim {
                 st.shuffle = on;
                 if !st.ctx_tracks.is_empty() {
                     let cur_ctx = st.order.get(st.ctx_pos).map(|t| t.uri.clone());
-                    let start = cur_ctx
-                        .and_then(|u| st.ctx_tracks.iter().position(|t| t.uri == u))
-                        .unwrap_or(0);
+                    let start = cur_ctx.and_then(|u| st.ctx_tracks.iter().position(|t| t.uri == u)).unwrap_or(0);
                     st.build_order(start);
                 }
             }
@@ -558,11 +554,7 @@ impl SpotifyApi for Sim {
 
     async fn playlist(&self, id: &str) -> Result<PlaylistSummary> {
         self.with("", |st, _| {
-            st.playlists
-                .iter()
-                .find(|p| p.summary.id == id)
-                .map(|p| p.summary.clone())
-                .ok_or(SpotifyError::NotFound)
+            st.playlists.iter().find(|p| p.summary.id == id).map(|p| p.summary.clone()).ok_or(SpotifyError::NotFound)
         })
     }
 
@@ -593,11 +585,7 @@ impl SpotifyApi for Sim {
 
     async fn album(&self, id: &str) -> Result<AlbumSummary> {
         self.with("", |st, _| {
-            st.albums
-                .iter()
-                .find(|a| a.summary.id == id)
-                .map(|a| a.summary.clone())
-                .ok_or(SpotifyError::NotFound)
+            st.albums.iter().find(|a| a.summary.id == id).map(|a| a.summary.clone()).ok_or(SpotifyError::NotFound)
         })
     }
 
@@ -609,9 +597,7 @@ impl SpotifyApi for Sim {
     }
 
     async fn artist(&self, id: &str) -> Result<ArtistSummary> {
-        self.with("", |st, _| {
-            st.artists.iter().find(|a| a.id == id).cloned().ok_or(SpotifyError::NotFound)
-        })
+        self.with("", |st, _| st.artists.iter().find(|a| a.id == id).cloned().ok_or(SpotifyError::NotFound))
     }
 
     async fn artist_albums(&self, id: &str, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
@@ -673,10 +659,7 @@ fn page<T>(all: Vec<T>, offset: u32, limit: u32) -> Page<T> {
 }
 
 fn slug(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
+    s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 // ---- Fictional library ----
@@ -694,15 +677,47 @@ const WORDS_A: &[&str] = &[
     "Salt", "Winter", "Copper", "Slow", "Distant", "Ember", "Pale", "Tidal", "Granite", "Lantern", "Cedar", "Violet",
 ];
 const WORDS_B: &[&str] = &[
-    "Hours", "Corridor", "Engine", "Harbor", "Signal", "Meridian", "Orchard", "Furnace", "Lattice", "Current", "Atlas",
-    "Window", "Archive", "Cathedral", "Mile", "Garden", "Circuit", "Horizon", "Machine", "River", "Canopy", "Vessel",
-    "Afterglow", "Staircase",
+    "Hours",
+    "Corridor",
+    "Engine",
+    "Harbor",
+    "Signal",
+    "Meridian",
+    "Orchard",
+    "Furnace",
+    "Lattice",
+    "Current",
+    "Atlas",
+    "Window",
+    "Archive",
+    "Cathedral",
+    "Mile",
+    "Garden",
+    "Circuit",
+    "Horizon",
+    "Machine",
+    "River",
+    "Canopy",
+    "Vessel",
+    "Afterglow",
+    "Staircase",
 ];
 const ARTISTS: &[&str] = &[
-    "Anvil Choir", "Marrow & Flint", "Halden Vey", "The Lantern Quartet", "Orrin Vale", "Sister Meridian",
-    "Kestrel Low", "Praise Without End", "Tessellate", "Nocturne Assembly", "Odd Harbor", "Ravi & the Morning Raga",
+    "Anvil Choir",
+    "Marrow & Flint",
+    "Halden Vey",
+    "The Lantern Quartet",
+    "Orrin Vale",
+    "Sister Meridian",
+    "Kestrel Low",
+    "Praise Without End",
+    "Tessellate",
+    "Nocturne Assembly",
+    "Odd Harbor",
+    "Ravi & the Morning Raga",
 ];
 
+#[allow(clippy::type_complexity)]
 fn build_library(rng: &mut Rng) -> Library {
     let artists: Vec<ArtistSummary> = ARTISTS
         .iter()
@@ -747,9 +762,8 @@ fn build_library(rng: &mut Rng) -> Library {
     ];
     let mut playlists = Vec::new();
     for (i, (name, owner, readable, ar, count, lo, hi, desc)) in specs.iter().enumerate() {
-        let tracks: Vec<Track> = (0..*count)
-            .map(|k| make_track(rng, &artists[ar[k % ar.len()]], None, *lo, *hi))
-            .collect();
+        let tracks: Vec<Track> =
+            (0..*count).map(|k| make_track(rng, &artists[ar[k % ar.len()]], None, *lo, *hi)).collect();
         playlists.push(SimList {
             summary: PlaylistSummary {
                 id: format!("simpl{i}"),
@@ -804,10 +818,7 @@ mod tests {
     use std::time::Duration;
 
     fn sim() -> Sim {
-        Sim::with_playlists(
-            Clock::virtual_at(0, 1.0),
-            &[("focus", true, &[100, 200, 300]), ("rest", false, &[60, 60])],
-        )
+        Sim::with_playlists(Clock::virtual_at(0, 1.0), &[("focus", true, &[100, 200, 300]), ("rest", false, &[60, 60])])
     }
 
     #[tokio::test(start_paused = true)]

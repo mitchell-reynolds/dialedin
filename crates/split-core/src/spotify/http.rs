@@ -94,17 +94,18 @@ impl HttpSpotify {
 pub fn map_error(status: u16, body: &str, retry_after: Option<u64>) -> SpotifyError {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let err = v.get("error");
-    let message = err
-        .and_then(|e| e.get("message").and_then(|m| m.as_str()).or_else(|| e.as_str()))
-        .unwrap_or("")
-        .to_string();
+    let message =
+        err.and_then(|e| e.get("message").and_then(|m| m.as_str()).or_else(|| e.as_str())).unwrap_or("").to_string();
     let reason = err.and_then(|e| e.get("reason")).and_then(|r| r.as_str()).unwrap_or("");
     let lower = message.to_lowercase();
     match status {
         401 => SpotifyError::Unauthorized,
         403 if reason == "PREMIUM_REQUIRED" || lower.contains("premium") => SpotifyError::PremiumRequired,
         403 => SpotifyError::Forbidden(if message.is_empty() { "forbidden".into() } else { message }),
-        404 if reason == "NO_ACTIVE_DEVICE" || lower.contains("no active device") || lower.contains("device not found") => {
+        404 if reason == "NO_ACTIVE_DEVICE"
+            || lower.contains("no active device")
+            || lower.contains("device not found") =>
+        {
             SpotifyError::NoDevice
         }
         404 => SpotifyError::NotFound,
@@ -375,17 +376,20 @@ fn artists(list: &Option<Vec<RArtist>>) -> Vec<ArtistRef> {
 fn track(t: RTrack) -> Option<Track> {
     let uri = t.uri?;
     let mut who = artists(&t.artists);
-    if who.is_empty() {
-        if let Some(show) = &t.show {
-            who.push(ArtistRef { id: show.id.clone().unwrap_or_default(), name: show.name.clone().unwrap_or_default() });
-        }
+    if who.is_empty()
+        && let Some(show) = &t.show
+    {
+        who.push(ArtistRef { id: show.id.clone().unwrap_or_default(), name: show.name.clone().unwrap_or_default() });
     }
     let image_url = t.album.as_ref().and_then(|a| pick_image(&a.images)).or_else(|| pick_image(&t.images));
     Some(Track {
         id: t.id.unwrap_or_else(|| id_of(&uri).to_string()),
         name: t.name.unwrap_or_default(),
         artists: who,
-        album: t.album.as_ref().and_then(|a| Some(AlbumRef { id: a.id.clone()?, name: a.name.clone().unwrap_or_default() })),
+        album: t
+            .album
+            .as_ref()
+            .and_then(|a| Some(AlbumRef { id: a.id.clone()?, name: a.name.clone().unwrap_or_default() })),
         duration_ms: t.duration_ms.unwrap_or(0),
         image_url,
         explicit: t.explicit.unwrap_or(false),
@@ -593,7 +597,8 @@ impl SpotifyApi for HttpSpotify {
     }
 
     async fn set_volume(&self, percent: u8) -> Result<()> {
-        self.command(Method::PUT, "/me/player/volume", &q(&[("volume_percent", percent.min(100).to_string())]), None).await
+        self.command(Method::PUT, "/me/player/volume", &q(&[("volume_percent", percent.min(100).to_string())]), None)
+            .await
     }
 
     async fn set_shuffle(&self, on: bool) -> Result<()> {
@@ -749,8 +754,10 @@ mod tests {
 
     #[test]
     fn playback_survives_missing_fields_and_ads() {
-        let p = parse_playback(r#"{"device":{"id":"d1","name":"Phone","type":"Smartphone","is_active":true},
-            "is_playing":true,"item":null,"currently_playing_type":"ad"}"#)
+        let p = parse_playback(
+            r#"{"device":{"id":"d1","name":"Phone","type":"Smartphone","is_active":true},
+            "is_playing":true,"item":null,"currently_playing_type":"ad"}"#,
+        )
         .unwrap();
         assert!(p.item.is_none());
         assert!(!p.device.supports_volume);
@@ -822,13 +829,32 @@ mod tests {
     #[test]
     fn errors_map_to_actionable_kinds() {
         let e = |s, b| map_error(s, b, None);
-        assert_eq!(e(404, r#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#), SpotifyError::NoDevice);
-        assert_eq!(e(403, r#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#), SpotifyError::PremiumRequired);
-        assert_eq!(e(401, r#"{"error":{"status":401,"message":"The access token expired"}}"#), SpotifyError::Unauthorized);
+        assert_eq!(
+            e(
+                404,
+                r#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#
+            ),
+            SpotifyError::NoDevice
+        );
+        assert_eq!(
+            e(
+                403,
+                r#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#
+            ),
+            SpotifyError::PremiumRequired
+        );
+        assert_eq!(
+            e(401, r#"{"error":{"status":401,"message":"The access token expired"}}"#),
+            SpotifyError::Unauthorized
+        );
         assert_eq!(map_error(429, "", Some(17)), SpotifyError::RateLimited(17));
         assert_eq!(e(404, r#"{"error":{"status":404,"message":"Not found."}}"#), SpotifyError::NotFound);
-        assert!(matches!(e(403, r#"{"error":{"status":403,"message":"Player command failed: Restriction violated","reason":"UNKNOWN"}}"#), SpotifyError::Forbidden(m) if m.contains("Restriction")));
-        assert!(tolerate_noop(Err(SpotifyError::Forbidden("Player command failed: Restriction violated".into()))).is_ok());
+        assert!(
+            matches!(e(403, r#"{"error":{"status":403,"message":"Player command failed: Restriction violated","reason":"UNKNOWN"}}"#), SpotifyError::Forbidden(m) if m.contains("Restriction"))
+        );
+        assert!(
+            tolerate_noop(Err(SpotifyError::Forbidden("Player command failed: Restriction violated".into()))).is_ok()
+        );
         assert!(matches!(e(502, "<html>bad gateway</html>"), SpotifyError::Api { status: 502, .. }));
     }
 }

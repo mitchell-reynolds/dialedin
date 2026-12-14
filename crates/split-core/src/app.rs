@@ -162,14 +162,14 @@ impl App {
     /// Reconnect with saved tokens, if there are any. Call once at startup.
     pub async fn boot(&self) {
         let tokens = self.0.store.lock().unwrap().load_tokens();
-        if let Some(t) = tokens {
-            if let Err(e) = self.connect_real(t).await {
-                tracing::warn!("saved Spotify session could not be restored: {}", e.message);
-                if e.code == "unauthorized" {
-                    self.0.store.lock().unwrap().clear_tokens();
-                }
-                self.emit_status().await;
+        if let Some(t) = tokens
+            && let Err(e) = self.connect_real(t).await
+        {
+            tracing::warn!("saved Spotify session could not be restored: {}", e.message);
+            if e.code == "unauthorized" {
+                self.0.store.lock().unwrap().clear_tokens();
             }
+            self.emit_status().await;
         }
     }
 
@@ -384,7 +384,9 @@ impl App {
                 let id: String = arg(&p, "client_id")?;
                 let id = id.trim().to_string();
                 if id.len() < 16 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-                    return Err(RpcError::invalid("That does not look like a Spotify Client ID (32 letters and digits)."));
+                    return Err(RpcError::invalid(
+                        "That does not look like a Spotify Client ID (32 letters and digits).",
+                    ));
                 }
                 self.0.store.lock().unwrap().data.client_id = Some(id);
                 self.save()?;
@@ -501,10 +503,10 @@ impl App {
                     order: arg(&p, "order")?,
                     track_uri: arg(&p, "track_uri")?,
                 };
-                self.engine(cmd).await
+                self.engine_waking_spotify(cmd).await
             }
             "player.pause" => self.engine(Command::Pause).await,
-            "player.resume" => self.engine(Command::Resume).await,
+            "player.resume" => self.engine_waking_spotify(Command::Resume).await,
             "player.next" => self.engine(Command::Next).await,
             "player.previous" => self.engine(Command::Previous).await,
             "player.seek" => self.engine(Command::Seek(arg(&p, "ms")?)).await,
@@ -564,13 +566,14 @@ impl App {
                 let (repeat, scale) = schedule::suggest_repeat(arg(&p, "avail_ms")?, arg(&p, "split_ms")?);
                 ok(json!({ "repeat": repeat, "scale": scale }))
             }
-            "session.start" => self.engine(Command::Start(arg(&p, "plan")?)).await,
+            "session.start" => self.engine_waking_spotify(Command::Start(arg(&p, "plan")?)).await,
             "session.stop" => self.engine(Command::Stop).await,
             "session.skip" => self.engine(Command::SkipPhase).await,
             "session.extend" => self.engine(Command::Extend(arg(&p, "ms")?)).await,
             "session.dismiss" => self.engine(Command::Dismiss).await,
             "session.set_source" => {
-                let cmd = Command::SetSource { kind: arg(&p, "kind")?, source: arg(&p, "source")?, order: arg(&p, "order")? };
+                let cmd =
+                    Command::SetSource { kind: arg(&p, "kind")?, source: arg(&p, "source")?, order: arg(&p, "order")? };
                 self.engine(cmd).await
             }
 
@@ -593,6 +596,31 @@ impl App {
         let (_, engine, _) = self.conn().await?;
         engine.send(cmd).await?;
         ok(())
+    }
+
+    /// Like `engine`, for commands that start playback. If no Spotify device
+    /// is awake, open the Spotify app in the background, wait for it to show
+    /// up, and try once more.
+    async fn engine_waking_spotify(&self, cmd: Command) -> Rpc {
+        let (api, engine, _) = self.conn().await?;
+        let auto = self.0.store.lock().unwrap().data.settings.launch_spotify;
+        match engine.send(cmd.clone()).await {
+            Err(EngineError::Spotify(SpotifyError::NoDevice)) if auto => {
+                (self.0.opts.launch_spotify)();
+                for _ in 0..12 {
+                    tokio::time::sleep(Duration::from_millis(1000)).await;
+                    if api.devices().await.is_ok_and(|d| !d.is_empty()) {
+                        break;
+                    }
+                }
+                engine.send(cmd).await?;
+                ok(())
+            }
+            other => {
+                other?;
+                ok(())
+            }
+        }
     }
 }
 
@@ -663,7 +691,8 @@ mod tests {
         let owned = app.rpc("catalog.playlist", json!({ "id": focus["id"] })).await.unwrap();
         assert_eq!(owned["tracks"]["items"].as_array().unwrap().len(), 44);
 
-        let source = |pl: &Value| json!({ "uri": pl["uri"], "kind": "playlist", "name": pl["name"], "total": pl["total"] });
+        let source =
+            |pl: &Value| json!({ "uri": pl["uri"], "kind": "playlist", "name": pl["name"], "total": pl["total"] });
         let split = app
             .rpc(
                 "splits.save",

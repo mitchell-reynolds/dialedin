@@ -131,8 +131,7 @@ impl Playback {
     /// When the current track ends, if something is playing.
     pub fn track_end_ms(&self) -> Option<i64> {
         let item = self.item.as_ref()?;
-        self.is_playing
-            .then(|| self.fetched_at_ms + (item.duration_ms - self.progress_ms).max(0))
+        self.is_playing.then(|| self.fetched_at_ms + (item.duration_ms - self.progress_ms).max(0))
     }
 }
 

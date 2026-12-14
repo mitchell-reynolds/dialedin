@@ -22,7 +22,8 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 /// Poll cadence in clock millis.
-const POLL_ACTIVE_MS: i64 = 5_000;
+const POLL_SESSION_MS: i64 = 5_000;
+const POLL_IDLE_MS: i64 = 8_000;
 const POLL_HIDDEN_MS: i64 = 30_000;
 /// A landing track is queued only this close to the end of the current song,
 /// so a skip does not burn it.
@@ -75,9 +76,17 @@ pub enum EngineError {
 pub enum EngineEvent {
     /// The stack is over: ring the bell.
     Bell,
-    PhaseChanged { kind: PhaseKind, split_name: String, source_name: String, index: usize },
+    PhaseChanged {
+        kind: PhaseKind,
+        split_name: String,
+        source_name: String,
+        index: usize,
+    },
     SessionDone,
-    Toast { level: String, message: String },
+    Toast {
+        level: String,
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -434,7 +443,7 @@ impl Engine {
             self.upcoming.clear();
         }
         let now = self.clock.now_ms();
-        if (self.playback.is_none() && now - self.devices_at_ms > 5_000) || now - self.devices_at_ms > 30_000 {
+        if (self.playback.is_none() && now - self.devices_at_ms > 15_000) || now - self.devices_at_ms > 60_000 {
             self.devices_at_ms = now;
             match self.api.devices().await {
                 Ok(d) => self.devices = d,
@@ -446,7 +455,14 @@ impl Engine {
 
     fn schedule_sync(&mut self) {
         let now = self.clock.now_ms();
-        let base = if self.session.is_some() || self.visible { POLL_ACTIVE_MS } else { POLL_HIDDEN_MS };
+        let live = self.session.as_ref().is_some_and(|s| s.status != SessionStatus::Done);
+        let base = if live {
+            POLL_SESSION_MS
+        } else if self.visible {
+            POLL_IDLE_MS
+        } else {
+            POLL_HIDDEN_MS
+        };
         let mut next = now + base;
         if let Some(end) = self.playback.as_ref().and_then(|p| p.track_end_ms()) {
             let boundary = end + 400;
@@ -466,10 +482,10 @@ impl Engine {
             if let Some(p) = prev {
                 s.played.insert(p);
             }
-            if let (Some(c), Some(u)) = (&s.pending, &uri) {
-                if &c.uri == u {
-                    s.pending = None;
-                }
+            if let (Some(c), Some(u)) = (&s.pending, &uri)
+                && &c.uri == u
+            {
+                s.pending = None;
             }
             s.last_uri = uri;
             s.precision_done = false;
@@ -550,9 +566,7 @@ impl Engine {
                 }
             }
             Command::UpdateSettings(s) => self.settings = s,
-            Command::PlaySource { source, order, track_uri } => {
-                self.play_source(source, order, track_uri).await?
-            }
+            Command::PlaySource { source, order, track_uri } => self.play_source(source, order, track_uri).await?,
             Command::Pause => {
                 self.api.pause().await?;
                 let now = self.clock.now_ms();
@@ -561,13 +575,13 @@ impl Engine {
                     p.fetched_at_ms = now;
                     p.is_playing = false;
                 }
-                if let Some(s) = &mut self.session {
-                    if s.status == SessionStatus::Running {
-                        s.status = SessionStatus::Paused;
-                        s.paused_since_ms = Some(now);
-                        s.paused_by_user = true;
-                        s.grace_until_ms = now + GRACE_MS;
-                    }
+                if let Some(s) = &mut self.session
+                    && s.status == SessionStatus::Running
+                {
+                    s.status = SessionStatus::Paused;
+                    s.paused_since_ms = Some(now);
+                    s.paused_by_user = true;
+                    s.grace_until_ms = now + GRACE_MS;
                 }
                 self.soon(700);
             }
@@ -590,10 +604,10 @@ impl Engine {
                 let v = v.min(100);
                 self.api.set_volume(v).await?;
                 self.mirror_volume(v);
-                if let Some(s) = &mut self.session {
-                    if let Some(f) = &mut s.fade {
-                        f.from = v;
-                    }
+                if let Some(s) = &mut self.session
+                    && let Some(f) = &mut s.fade
+                {
+                    f.from = v;
                 }
             }
             Command::Shuffle(on) => {
@@ -601,10 +615,10 @@ impl Engine {
                 if let Some(p) = &mut self.playback {
                     p.shuffle = on;
                 }
-                if let Some(s) = &mut self.session {
-                    if s.status != SessionStatus::Done {
-                        s.phases[s.idx].spec.order = if on { PlayOrder::Shuffle } else { PlayOrder::InOrder };
-                    }
+                if let Some(s) = &mut self.session
+                    && s.status != SessionStatus::Done
+                {
+                    s.phases[s.idx].spec.order = if on { PlayOrder::Shuffle } else { PlayOrder::InOrder };
                 }
                 self.queue_stale = true;
                 self.soon(500);
@@ -629,11 +643,11 @@ impl Engine {
             }
             Command::Start(plan) => self.start(plan).await?,
             Command::Stop => {
-                if let Some(s) = self.session.take() {
-                    if let Some(f) = &s.fade {
-                        let _ = self.api.set_volume(f.from).await;
-                        self.mirror_volume(f.from);
-                    }
+                if let Some(s) = self.session.take()
+                    && let Some(f) = &s.fade
+                {
+                    let _ = self.api.set_volume(f.from).await;
+                    self.mirror_volume(f.from);
                 }
             }
             Command::SkipPhase => {
@@ -697,20 +711,20 @@ impl Engine {
         let mut req = match source.kind {
             SourceKind::Liked => {
                 let mut uris: Vec<String> = self.liked_tracks().await?.iter().map(|t| t.uri.clone()).collect();
-                if let Some(u) = &track_uri {
-                    if let Some(i) = uris.iter().position(|x| x == u) {
-                        uris.rotate_left(i);
-                    }
+                if let Some(u) = &track_uri
+                    && let Some(i) = uris.iter().position(|x| x == u)
+                {
+                    uris.rotate_left(i);
                 }
                 uris.truncate(LIKED_BATCH);
                 PlayRequest::tracks(uris)
             }
             _ => {
                 let mut r = PlayRequest::context(source.uri.clone());
-                if source.kind != SourceKind::Artist {
-                    if let Some(u) = &track_uri {
-                        r.offset = Some(Offset::Uri(u.clone()));
-                    }
+                if source.kind != SourceKind::Artist
+                    && let Some(u) = &track_uri
+                {
+                    r.offset = Some(Offset::Uri(u.clone()));
                 }
                 r
             }
@@ -724,15 +738,15 @@ impl Engine {
         }
         // During a rest block, playing something else just changes what the
         // rest of this block sounds like.
-        if let Some(s) = &mut self.session {
-            if s.status != SessionStatus::Done {
-                let now = self.clock.now_ms();
-                s.phases[s.idx].spec.source = source;
-                s.grace_until_ms = now + GRACE_MS;
-                s.seen.clear();
-                if s.status == SessionStatus::Paused {
-                    Self::resume_clock(s, now);
-                }
+        if let Some(s) = &mut self.session
+            && s.status != SessionStatus::Done
+        {
+            let now = self.clock.now_ms();
+            s.phases[s.idx].spec.source = source;
+            s.grace_until_ms = now + GRACE_MS;
+            s.seen.clear();
+            if s.status == SessionStatus::Paused {
+                Self::resume_clock(s, now);
             }
         }
         self.queue_stale = true;
@@ -760,10 +774,10 @@ impl Engine {
             p.fetched_at_ms = now;
             p.is_playing = true;
         }
-        if let Some(s) = &mut self.session {
-            if s.status == SessionStatus::Paused {
-                Self::resume_clock(s, now);
-            }
+        if let Some(s) = &mut self.session
+            && s.status == SessionStatus::Paused
+        {
+            Self::resume_clock(s, now);
         }
         self.soon(700);
         Ok(())
@@ -800,7 +814,9 @@ impl Engine {
                 }
                 self.api.play(req).await
             }
-            Err(e @ (SpotifyError::Unauthorized | SpotifyError::PremiumRequired | SpotifyError::RateLimited(_))) => Err(e),
+            Err(e @ (SpotifyError::Unauthorized | SpotifyError::PremiumRequired | SpotifyError::RateLimited(_))) => {
+                Err(e)
+            }
             Err(e) if req.offset.is_some() => {
                 // A stale offset (playlist changed) should not block playback.
                 tracing::debug!("play with offset failed ({e}); retrying from the top");
@@ -856,24 +872,22 @@ impl Engine {
     async fn start(&mut self, plan: StackPlan) -> Result<(), EngineError> {
         validate_plan(&plan).map_err(EngineError::Invalid)?;
         let now = self.clock.now_ms();
-        if let Some(a) = plan.finish_at_ms {
-            if a < now + 120_000 {
-                return Err(EngineError::Invalid("Pick a finish time at least 2 minutes from now.".into()));
-            }
+        if let Some(a) = plan.finish_at_ms
+            && a < now + 120_000
+        {
+            return Err(EngineError::Invalid("Pick a finish time at least 2 minutes from now.".into()));
         }
-        let phases: Vec<PhaseRt> = schedule::expand(&plan)
-            .into_iter()
-            .map(|spec| PhaseRt { spec, start_ms: None, end_ms: None })
-            .collect();
+        let phases: Vec<PhaseRt> =
+            schedule::expand(&plan).into_iter().map(|spec| PhaseRt { spec, start_ms: None, end_ms: None }).collect();
         if phases.is_empty() {
             return Err(EngineError::Invalid("This stack has nothing to play.".into()));
         }
         // Restore the volume if an earlier session was fading.
-        if let Some(old) = self.session.take() {
-            if let Some(f) = &old.fade {
-                let _ = self.api.set_volume(f.from).await;
-                self.mirror_volume(f.from);
-            }
+        if let Some(old) = self.session.take()
+            && let Some(f) = &old.fade
+        {
+            let _ = self.api.set_volume(f.from).await;
+            self.mirror_volume(f.from);
         }
         let mut s = Session {
             id: self.next_session_id,
@@ -959,10 +973,10 @@ impl Engine {
                 let mut uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
                 if shuffle {
                     self.rng.shuffle(&mut uris);
-                } else if let Some(c) = self.cursors.get(&spec.source.uri) {
-                    if let Some(i) = uris.iter().position(|u| u == c) {
-                        uris.rotate_left(i);
-                    }
+                } else if let Some(c) = self.cursors.get(&spec.source.uri)
+                    && let Some(i) = uris.iter().position(|u| u == c)
+                {
+                    uris.rotate_left(i);
                 }
                 uris.truncate(LIKED_BATCH);
                 PlayRequest::tracks(uris)
@@ -984,15 +998,15 @@ impl Engine {
         // Shuffle and repeat are set after playback starts so they also work
         // on a device that was idle a moment ago.
         let known = self.playback.as_ref().map(|p| (p.shuffle, p.repeat));
-        if known.map(|k| k.0) != Some(shuffle) {
-            if let Err(e) = self.api.set_shuffle(shuffle).await {
-                tracing::debug!("set_shuffle failed: {e}");
-            }
+        if known.map(|k| k.0) != Some(shuffle)
+            && let Err(e) = self.api.set_shuffle(shuffle).await
+        {
+            tracing::debug!("set_shuffle failed: {e}");
         }
-        if known.map(|k| k.1) != Some(RepeatMode::Context) {
-            if let Err(e) = self.api.set_repeat(RepeatMode::Context).await {
-                tracing::debug!("set_repeat failed: {e}");
-            }
+        if known.map(|k| k.1) != Some(RepeatMode::Context)
+            && let Err(e) = self.api.set_repeat(RepeatMode::Context).await
+        {
+            tracing::debug!("set_repeat failed: {e}");
         }
         if let Some(p) = &mut self.playback {
             p.shuffle = shuffle;
@@ -1069,7 +1083,12 @@ impl Engine {
         self.soon(600);
     }
 
-    async fn set_source(&mut self, kind: PhaseKind, source: Source, order: Option<PlayOrder>) -> Result<(), EngineError> {
+    async fn set_source(
+        &mut self,
+        kind: PhaseKind,
+        source: Source,
+        order: Option<PlayOrder>,
+    ) -> Result<(), EngineError> {
         let Some(mut s) = self.session.take() else {
             return Err(EngineError::Invalid("No session is running.".into()));
         };
@@ -1093,7 +1112,9 @@ impl Engine {
         let from = if cur_kind == kind && kind == PhaseKind::Focus { s.idx + 1 } else { s.idx };
         let Some(first) = (from..s.phases.len()).find(|i| s.phases[*i].spec.kind == kind) else {
             return Err(EngineError::Locked(match kind {
-                PhaseKind::Focus => "Focus music is locked while a focus block runs, and no later focus block is left.".into(),
+                PhaseKind::Focus => {
+                    "Focus music is locked while a focus block runs, and no later focus block is left.".into()
+                }
                 PhaseKind::Rest => "No rest block is left in this stack.".into(),
             }));
         };
@@ -1134,11 +1155,9 @@ impl Engine {
 
         // A block that failed to start retries on its own.
         if let Some(at) = s.restart_at_ms {
-            if now >= at && !s.paused_by_user {
-                if self.begin_phase(s).await.is_ok() {
-                    s.status = SessionStatus::Running;
-                    s.paused_since_ms = None;
-                }
+            if now >= at && !s.paused_by_user && self.begin_phase(s).await.is_ok() {
+                s.status = SessionStatus::Running;
+                s.paused_since_ms = None;
             }
             if s.restart_at_ms.is_some() {
                 if s.anchor_ms.is_some_and(|a| now >= a) {
@@ -1287,19 +1306,22 @@ impl Engine {
         if s.cut {
             let at = s.switch_at_ms.unwrap_or(now);
             let len = self.settings.cut_fade_secs as i64 * 1000;
-            if len > 0 && s.fade.is_none() && now >= at - len && now < at {
-                if let Some(v) = self.volume() {
-                    s.fade = Some(Fade {
-                        kind: FadeKind::Cut,
-                        from: v,
-                        to: (v / 8).max(1).min(v),
-                        start_ms: now,
-                        end_ms: at,
-                        step_ms: 1_000,
-                        next_step_ms: now,
-                        last_sent: None,
-                    });
-                }
+            if len > 0
+                && s.fade.is_none()
+                && now >= at - len
+                && now < at
+                && let Some(v) = self.volume()
+            {
+                s.fade = Some(Fade {
+                    kind: FadeKind::Cut,
+                    from: v,
+                    to: (v / 8).max(1).min(v),
+                    start_ms: now,
+                    end_ms: at,
+                    step_ms: 1_000,
+                    next_step_ms: now,
+                    last_sent: None,
+                });
             }
             self.step_fade(s, now).await;
         } else if s.fade.as_ref().is_some_and(|f| f.kind == FadeKind::Cut) {
@@ -1401,7 +1423,11 @@ impl Engine {
                 LandingPlan::AfterNext { at_ms } => LandingView {
                     mode: if s.pending.is_some() { LandingMode::Landing } else { LandingMode::AfterNext },
                     at_ms: Some(*at_ms),
-                    track_uri: s.pending.as_ref().map(|c| c.uri.clone()).or_else(|| self.upcoming.first().map(|t| t.uri.clone())),
+                    track_uri: s
+                        .pending
+                        .as_ref()
+                        .map(|c| c.uri.clone())
+                        .or_else(|| self.upcoming.first().map(|t| t.uri.clone())),
                 },
                 LandingPlan::Queue { cand, at_ms } => {
                     LandingView { mode: LandingMode::Landing, at_ms: Some(*at_ms), track_uri: Some(cand.uri.clone()) }
@@ -1437,7 +1463,9 @@ impl Engine {
             notice: self.notice.clone(),
         };
         let now = self.clock.now_ms();
-        if self.last_core.as_ref() == Some(&core) && ((now - self.last_publish_ms) as f64) < 10_000.0 * self.clock.rate() {
+        if self.last_core.as_ref() == Some(&core)
+            && ((now - self.last_publish_ms) as f64) < 10_000.0 * self.clock.rate()
+        {
             return;
         }
         self.seq += 1;

@@ -55,9 +55,7 @@ impl Tolerance {
     pub fn window(&self, block_ms: i64) -> Window {
         let block = block_ms.max(0) as f64;
         let early = ((block * self.early_frac) as i64).min(self.early_cap_ms);
-        let late = ((block * self.late_frac) as i64)
-            .max(self.late_min_ms)
-            .min(self.late_cap_ms);
+        let late = ((block * self.late_frac) as i64).max(self.late_min_ms).min(self.late_cap_ms);
         Window { early_ms: early, late_ms: late }
     }
 }
@@ -115,11 +113,7 @@ impl LandingPlan {
 /// Cost of landing at `at`. Running over is cheap, ending early costs double:
 /// people forgive "one more song" more easily than a block that ends short.
 pub fn cost(at_ms: i64, target_ms: i64) -> i64 {
-    if at_ms >= target_ms {
-        at_ms - target_ms
-    } else {
-        2 * (target_ms - at_ms)
-    }
+    if at_ms >= target_ms { at_ms - target_ms } else { 2 * (target_ms - at_ms) }
 }
 
 /// Decide how the current block should end, given what is playing now.
@@ -130,11 +124,7 @@ pub fn decide(input: &LandingInput) -> LandingPlan {
 
     let Some(cur_end) = input.cur_end_ms else {
         // Nothing is playing (or we cannot tell). End on time.
-        return if input.now_ms >= t {
-            LandingPlan::Cut { at_ms: input.now_ms }
-        } else {
-            LandingPlan::Continue
-        };
+        return if input.now_ms >= t { LandingPlan::Cut { at_ms: input.now_ms } } else { LandingPlan::Continue };
     };
 
     if cur_end > hi {
@@ -170,10 +160,10 @@ pub fn decide(input: &LandingInput) -> LandingPlan {
     // Prefer the option that needs the least intervention on ties.
     let mut best: Option<(i64, u8)> = None;
     for (c, rank) in [(c0, 0u8), (c1, 1), (c2, 2)] {
-        if let Some(c) = c {
-            if best.is_none_or(|(bc, _)| c < bc) {
-                best = Some((c, rank));
-            }
+        if let Some(c) = c
+            && best.is_none_or(|(bc, _)| c < bc)
+        {
+            best = Some((c, rank));
         }
     }
 
@@ -277,10 +267,7 @@ mod tests {
         let next = c("long", 420);
         let pool = [c("short", 120), c("fit", 195), c("big", 300)];
         let p = decide(&input(t, t, Some(cur_end), Some(&next), None, &pool));
-        assert_eq!(
-            p,
-            LandingPlan::Queue { cand: c("fit", 195), at_ms: t + 15_000 }
-        );
+        assert_eq!(p, LandingPlan::Queue { cand: c("fit", 195), at_ms: t + 15_000 });
     }
 
     #[test]

@@ -92,10 +92,10 @@ pub fn project_later(cur_end_ms: i64, later_nominal_ms: &[i64], anchor_ms: Optio
     let mut out = Vec::with_capacity(n);
     for (i, nominal) in later_nominal_ms.iter().enumerate() {
         let mut end = at + (*nominal as f64 * s).round() as i64;
-        if let Some(a) = anchor_ms {
-            if i + 1 == n || end > a {
-                end = if i + 1 == n { a.max(at) } else { end.min(a.max(at)) };
-            }
+        if let Some(a) = anchor_ms
+            && (i + 1 == n || end > a)
+        {
+            end = if i + 1 == n { a.max(at) } else { end.min(a.max(at)) };
         }
         out.push((at, end));
         at = end;

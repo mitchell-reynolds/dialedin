@@ -92,7 +92,10 @@ async fn a_split_lands_on_song_boundaries_and_rings_the_bell() {
     let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
     let mut events = r.h.subscribe();
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 20, 25), ("rest", 10, 5), PlayOrder::InOrder), repeat: 1 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 20, 25), ("rest", 10, 5), PlayOrder::InOrder),
+            repeat: 1,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -161,7 +164,10 @@ async fn a_landing_track_is_queued_when_the_next_song_would_overshoot() {
     assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")), "queued only near the end of the song");
 
     let s = r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
-    assert_eq!(r.sim.log().iter().filter(|l| l.starts_with("queue ")).collect::<Vec<_>>(), vec!["queue spotify:track:t8"]);
+    assert_eq!(
+        r.sim.log().iter().filter(|l| l.starts_with("queue ")).collect::<Vec<_>>(),
+        vec!["queue spotify:track:t8"]
+    );
     let len = phase_len(&s, 0);
     assert!((len - (25 * MIN - 700)).abs() <= 1_000, "focus ran {len} ms");
 }
@@ -199,7 +205,10 @@ async fn skipping_songs_never_breaks_the_window() {
     let rest: Vec<i64> = (0..20).map(|i| 170 + (i * 53) % 160).collect();
     let r = rig(&[("focus", false, &focus), ("rest", false, &rest)]);
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 40, 45), ("rest", 20, 15), PlayOrder::Shuffle), repeat: 2 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 40, 45), ("rest", 20, 15), PlayOrder::Shuffle),
+            repeat: 2,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -229,7 +238,10 @@ async fn a_long_piece_is_faded_out_at_the_target() {
     let rest: Vec<i64> = vec![180; 6];
     let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 6, 25), ("rest", 6, 5), PlayOrder::InOrder), repeat: 1 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 6, 25), ("rest", 6, 5), PlayOrder::InOrder),
+            repeat: 1,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -239,7 +251,8 @@ async fn a_long_piece_is_faded_out_at_the_target() {
     assert!((phase_len(&s, 0) - 25 * MIN).abs() <= 50, "cut exactly at the target");
     let log = r.sim.log();
     let play = log.iter().position(|l| l == "play spotify:playlist:rest").expect("switched to rest");
-    let before: Vec<u8> = log[..play].iter().filter_map(|l| l.strip_prefix("volume ")).filter_map(|v| v.parse().ok()).collect();
+    let before: Vec<u8> =
+        log[..play].iter().filter_map(|l| l.strip_prefix("volume ")).filter_map(|v| v.parse().ok()).collect();
     assert!(before.len() >= 4 && before.windows(2).all(|w| w[1] < w[0]), "fade before the cut: {before:?}");
     assert!(log[play..].iter().any(|l| l == "volume 70"), "volume restored after the cut");
     assert_eq!(r.sim.volume(), Some(70));
@@ -253,7 +266,10 @@ async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
     let mut events = r.h.subscribe();
     let anchor = T0 + 60 * MIN;
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder), repeat: 2 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+            repeat: 2,
+        }],
         finish_at_ms: Some(anchor),
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -265,7 +281,11 @@ async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
     let s = r.until(2 * 3600, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
     let sess = s.core.session.as_ref().unwrap();
     assert_eq!(sess.phases.len(), 4);
-    assert!((sess.phases[3].end_ms - anchor).abs() <= 50, "ended {} ms from the anchor", sess.phases[3].end_ms - anchor);
+    assert!(
+        (sess.phases[3].end_ms - anchor).abs() <= 50,
+        "ended {} ms from the anchor",
+        sess.phases[3].end_ms - anchor
+    );
     assert!((r.clock.now_ms() - anchor).abs() <= 1_500);
     // Blocks are contiguous and none strays far from its nominal share.
     for w in sess.phases.windows(2) {
@@ -287,7 +307,10 @@ async fn pausing_stretches_an_open_stack_but_not_an_anchored_one() {
     // Open stack: a 5-minute pause pushes the block's target by 5 minutes.
     let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 40, 25), ("rest", 40, 5), PlayOrder::InOrder), repeat: 1 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 40, 25), ("rest", 40, 5), PlayOrder::InOrder),
+            repeat: 1,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan.clone())).await.unwrap();
@@ -331,7 +354,10 @@ async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
     let a: Vec<i64> = vec![200; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a), ("calm", false, &a)]);
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder), repeat: 2 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+            repeat: 2,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -339,11 +365,8 @@ async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
     assert!(r.snap().core.session.as_ref().unwrap().locked);
 
     // Playing something else during focus is refused.
-    let err = r
-        .h
-        .send(Command::PlaySource { source: src("other", 30), order: None, track_uri: None })
-        .await
-        .unwrap_err();
+    let err =
+        r.h.send(Command::PlaySource { source: src("other", 30), order: None, track_uri: None }).await.unwrap_err();
     assert!(matches!(err, EngineError::Locked(_)), "{err:?}");
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
 
@@ -380,14 +403,19 @@ async fn outages_at_a_boundary_are_retried() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 30, 25), ("rest", 30, 15), PlayOrder::InOrder), repeat: 2 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 30, 25), ("rest", 30, 15), PlayOrder::InOrder),
+            repeat: 2,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
     // Knock Spotify out right before the first switch (24:30).
     r.until(30 * 60, |_| r.elapsed() >= 24 * MIN + 27_000).await;
     r.sim.fail_next(6);
-    let s = r.until(120, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1 && x.status == SessionStatus::Running)).await;
+    let s = r
+        .until(120, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1 && x.status == SessionStatus::Running))
+        .await;
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
     assert!(s.core.session.as_ref().unwrap().phases[1].start_ms - T0 < 26 * MIN);
     // And the session still completes.
@@ -401,7 +429,10 @@ async fn starting_without_a_device_is_a_clear_error() {
     r.sim.drop_devices();
     r.secs(6).await;
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder), repeat: 1 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+            repeat: 1,
+        }],
         finish_at_ms: None,
     };
     let err = r.h.send(Command::Start(plan)).await.unwrap_err();
@@ -414,7 +445,10 @@ async fn repeat_one_and_skip_phase_and_stop() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
     let plan = StackPlan {
-        entries: vec![StackEntry { split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder), repeat: 2 }],
+        entries: vec![StackEntry {
+            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+            repeat: 2,
+        }],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();

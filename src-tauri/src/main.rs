@@ -16,7 +16,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 /// The only command the UI can call. Everything else is inside the core.
 #[tauri::command]
-async fn rpc(core: tauri::State<'_, App>, method: String, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+async fn rpc(
+    core: tauri::State<'_, App>,
+    method: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, RpcError> {
     core.rpc(&method, params).await
 }
 
@@ -38,7 +42,7 @@ fn main() {
             let data_dir = app.path().app_data_dir()?;
             let core = App::new(AppOptions {
                 data_dir,
-                open_url: Arc::new(|url| open_in_browser(url)),
+                open_url: Arc::new(open_in_browser),
                 launch_spotify: Arc::new(launch_spotify_app),
                 platform: std::env::consts::OS.to_string(),
             });
@@ -82,11 +86,11 @@ fn main() {
         .on_window_event(|window, event| {
             // On macOS the red button hides the window; Split keeps running in
             // the menu bar. Cmd+Q quits.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if cfg!(target_os = "macos") {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && cfg!(target_os = "macos")
+            {
+                api.prevent_close();
+                let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![rpc])

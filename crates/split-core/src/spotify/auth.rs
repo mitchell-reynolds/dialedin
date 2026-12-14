@@ -116,7 +116,13 @@ pub async fn begin_login(client_id: &str, preferred_port: u16) -> Result<Login, 
     let port = listener.local_addr().map_err(|e| AuthError::Bind(e.to_string()))?.port();
     let redirect = redirect_uri(port);
     let pkce = Pkce::generate();
-    Ok(Login { url: authorize_url(client_id, &redirect, &pkce), redirect, client_id: client_id.to_string(), pkce, listener })
+    Ok(Login {
+        url: authorize_url(client_id, &redirect, &pkce),
+        redirect,
+        client_id: client_id.to_string(),
+        pkce,
+        listener,
+    })
 }
 
 impl Login {
@@ -136,7 +142,12 @@ impl Login {
     }
 }
 
-pub async fn refresh(http: &reqwest::Client, client_id: &str, refresh_token: &str, now_ms: i64) -> Result<Tokens, AuthError> {
+pub async fn refresh(
+    http: &reqwest::Client,
+    client_id: &str,
+    refresh_token: &str,
+    now_ms: i64,
+) -> Result<Tokens, AuthError> {
     let form = [("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", client_id)];
     token_request(http, &form, Some(refresh_token), now_ms).await
 }
@@ -338,7 +349,12 @@ mod tests {
 
     #[test]
     fn refresh_keeps_the_old_refresh_token_when_none_is_returned() {
-        let t = parse_tokens(r#"{"access_token":"a","token_type":"Bearer","expires_in":3600,"scope":"x"}"#, Some("old"), 1000).unwrap();
+        let t = parse_tokens(
+            r#"{"access_token":"a","token_type":"Bearer","expires_in":3600,"scope":"x"}"#,
+            Some("old"),
+            1000,
+        )
+        .unwrap();
         assert_eq!(t.refresh_token.as_deref(), Some("old"));
         assert_eq!(t.expires_at_ms, 3_601_000);
         let t = parse_tokens(r#"{"access_token":"a","expires_in":10,"refresh_token":"new"}"#, Some("old"), 0).unwrap();

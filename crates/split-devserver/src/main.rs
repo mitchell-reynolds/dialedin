@@ -66,13 +66,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
     let args: Vec<String> = std::env::args().collect();
     let port: u16 = flag(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(4747);
-    let data_dir = flag(&args, "--data-dir")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("split-devserver"));
+    let data_dir =
+        flag(&args, "--data-dir").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("split-devserver"));
 
     let app = App::new(AppOptions {
         data_dir,
-        open_url: Arc::new(|url| open_in_browser(url)),
+        open_url: Arc::new(open_in_browser),
         launch_spotify: Arc::new(launch_spotify_app),
         platform: "browser".into(),
     });

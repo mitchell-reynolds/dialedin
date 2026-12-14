@@ -12,17 +12,19 @@ use tauri::{AppHandle, Manager};
 
 const TRAY_ID: &str = "split";
 
+type Latest = Option<(Arc<Snapshot>, Instant)>;
+
 /// Latest snapshot plus when it arrived, so the title can count down between
 /// engine updates.
 #[derive(Clone, Default)]
-pub struct TrayState(Arc<Mutex<Option<(Arc<Snapshot>, Instant)>>>);
+pub struct TrayState(Arc<Mutex<Latest>>);
 
 impl TrayState {
     pub fn set(&self, snap: Option<Arc<Snapshot>>) {
         *self.0.lock().unwrap() = snap.map(|s| (s, Instant::now()));
     }
 
-    fn get(&self) -> Option<(Arc<Snapshot>, Instant)> {
+    fn get(&self) -> Latest {
         self.0.lock().unwrap().clone()
     }
 }
@@ -68,7 +70,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<TrayState> {
             "quit" => app.exit(0),
             id @ ("toggle" | "next") => {
                 let core = app.state::<App>().inner().clone();
-                let playing = menu_state.get().and_then(|(s, _)| s.core.playback.as_ref().map(|p| p.is_playing)).unwrap_or(false);
+                let playing =
+                    menu_state.get().and_then(|(s, _)| s.core.playback.as_ref().map(|p| p.is_playing)).unwrap_or(false);
                 let method = match id {
                     "next" => "player.next",
                     _ if playing => "player.pause",
