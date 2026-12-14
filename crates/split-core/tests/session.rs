@@ -467,3 +467,33 @@ async fn repeat_one_and_skip_phase_and_stop() {
     assert!(r.snap().core.session.is_none());
     assert!(r.sim.is_playing());
 }
+
+#[tokio::test(start_paused = true)]
+async fn splits_can_be_added_to_a_running_stack() {
+    let a: Vec<i64> = vec![210; 30];
+    let r = rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a)]);
+    let one = |name: &str, focus: &str| StackEntry {
+        split: split(name, (focus, 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+        repeat: 1,
+    };
+    r.h.send(Command::Start(StackPlan { entries: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
+    // During the last block of the original stack, add another split.
+    r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert_eq!(r.snap().core.session.as_ref().unwrap().landing.mode, LandingMode::Final);
+    r.h.send(Command::Append(vec![one("b", "other")])).await.unwrap();
+    r.secs(2).await;
+    let sess = r.snap().core.session.clone().unwrap();
+    assert_eq!(sess.phases.len(), 4);
+    assert_ne!(sess.landing.mode, LandingMode::Final, "the rest block is no longer the end");
+    assert_eq!(sess.phases[2].entry, 1);
+
+    r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 2)).await;
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:other"));
+    assert!(r.sim.is_playing(), "no bell or pause in the middle");
+    let s = r.until(2 * 3600, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+    assert!(in_window(phase_len(&s, 1), 5 * MIN));
+    assert!(in_window(phase_len(&s, 2), 25 * MIN));
+    // Once the music is fading, it is too late to add more.
+    let err = r.h.send(Command::Append(vec![one("c", "focus")])).await.unwrap_err();
+    assert!(matches!(err, EngineError::Invalid(_)));
+}

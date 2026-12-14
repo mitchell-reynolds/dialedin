@@ -40,7 +40,11 @@ pub enum Command {
     Refresh,
     SetVisible(bool),
     UpdateSettings(Settings),
-    PlaySource { source: Source, order: Option<PlayOrder>, track_uri: Option<String> },
+    PlaySource {
+        source: Source,
+        order: Option<PlayOrder>,
+        track_uri: Option<String>,
+    },
     Pause,
     Resume,
     Next,
@@ -52,10 +56,16 @@ pub enum Command {
     Transfer(String),
     QueueAdd(String),
     Start(StackPlan),
+    /// Add more splits to the end of the running stack.
+    Append(Vec<StackEntry>),
     Stop,
     SkipPhase,
     Extend(i64),
-    SetSource { kind: PhaseKind, source: Source, order: Option<PlayOrder> },
+    SetSource {
+        kind: PhaseKind,
+        source: Source,
+        order: Option<PlayOrder>,
+    },
     Dismiss,
 }
 
@@ -265,6 +275,8 @@ struct Session {
     wind_from_ms: Option<i64>,
     /// Next moment the timeline itself needs attention (wind-down start, end).
     deadline_ms: Option<i64>,
+    /// When to verify that shuffle and repeat took effect for this block.
+    modes_check_at_ms: Option<i64>,
 }
 
 pub struct Engine {
@@ -642,6 +654,22 @@ impl Engine {
                 self.soon(400);
             }
             Command::Start(plan) => self.start(plan).await?,
+            Command::Append(entries) => {
+                let Some(s) = &mut self.session else {
+                    return Err(EngineError::Invalid("No session is running.".into()));
+                };
+                if matches!(s.status, SessionStatus::Done | SessionStatus::WindDown) {
+                    return Err(EngineError::Invalid("This stack is already ending. Start a new one instead.".into()));
+                }
+                let plan = StackPlan { entries, finish_at_ms: None };
+                validate_plan(&plan).map_err(EngineError::Invalid)?;
+                let first_entry = s.phases.iter().map(|p| p.spec.entry).max().unwrap_or(0) + 1;
+                for mut spec in schedule::expand(&plan) {
+                    spec.index = s.phases.len();
+                    spec.entry += first_entry;
+                    s.phases.push(PhaseRt { spec, start_ms: None, end_ms: None });
+                }
+            }
             Command::Stop => {
                 if let Some(s) = self.session.take()
                     && let Some(f) = &s.fade
@@ -913,6 +941,7 @@ impl Engine {
             last_uri: self.current_uri(),
             wind_from_ms: None,
             deadline_ms: None,
+            modes_check_at_ms: None,
         };
         self.next_session_id += 1;
         self.begin_phase(&mut s).await?;
@@ -941,6 +970,7 @@ impl Engine {
         match &result {
             Ok(()) => {
                 s.grace_until_ms = self.clock.now_ms() + GRACE_MS;
+                s.modes_check_at_ms = Some(self.clock.now_ms() + 2_500);
                 self.queue_stale = true;
                 self.soon(800);
                 let _ = self.events.send(EngineEvent::PhaseChanged {
@@ -1133,6 +1163,7 @@ impl Engine {
             let spec = s.phases[s.idx].spec.clone();
             let stale = s.pending.take().is_some();
             self.play_phase(&spec, stale).await?;
+            s.modes_check_at_ms = Some(self.clock.now_ms() + 2_500);
             s.seen.clear();
             s.switch_at_ms = None;
             s.grace_until_ms = self.clock.now_ms() + GRACE_MS;
@@ -1185,6 +1216,30 @@ impl Engine {
                 s.deadline_ms = s.anchor_ms;
             }
             return;
+        }
+
+        // Shuffle and repeat are set right after playback starts, when a
+        // freshly woken device sometimes ignores them. Check once, a moment later.
+        if let Some(at) = s.modes_check_at_ms
+            && now >= at
+            && let Some(pb) = &self.playback
+            && pb.fetched_at_ms >= at - 1_500
+        {
+            s.modes_check_at_ms = None;
+            let want = s.phases[s.idx].spec.order == PlayOrder::Shuffle;
+            let (shuffle, repeat) = (pb.shuffle, pb.repeat);
+            if shuffle != want && self.api.set_shuffle(want).await.is_ok() {
+                self.queue_stale = true;
+            }
+            if repeat == RepeatMode::Off {
+                let _ = self.api.set_repeat(RepeatMode::Context).await;
+            }
+            if let Some(p) = &mut self.playback {
+                p.shuffle = want;
+                if p.repeat == RepeatMode::Off {
+                    p.repeat = RepeatMode::Context;
+                }
+            }
         }
 
         // The end of the stack: wind down, then stop.

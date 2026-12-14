@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, call, pickFor, session, startStack, togglePlay } from "../lib/store.svelte";
+  import { app, call, pickFor, session, startStack, toast, togglePlay } from "../lib/store.svelte";
   import { clock, countdown, dur, span } from "../lib/time";
   import type { PhaseView, Track } from "../lib/types";
   import Cover from "./Cover.svelte";
@@ -76,6 +76,17 @@
   }
 
   const total = $derived(s.phases.length ? s.phases[s.phases.length - 1].end_ms - s.started_at_ms : 0);
+
+  // Adding more splits to the end of the running stack.
+  let adding = $state(false);
+  async function append(id: string) {
+    const split = app.splits.find((x) => x.id === id);
+    if (!split) return;
+    adding = false;
+    if ((await call("session.append", { entries: [{ split: $state.snapshot(split), repeat: 1 }] })) !== undefined) {
+      toast("info", `Added "${split.name}" to the end of the stack.`);
+    }
+  }
 </script>
 
 <div class="page" class:rest={cur.kind === "rest" && !done}>
@@ -143,7 +154,19 @@
 
     <div class="cols">
       <section>
-        <h2>Coming up</h2>
+        <div class="h2row">
+          <h2>Coming up</h2>
+          {#if s.status !== "wind_down"}
+            <button class="btn quiet add" aria-pressed={adding} onclick={() => (adding = !adding)}><Icon name="plus" size={14} />Add a split</button>
+          {/if}
+        </div>
+        {#if adding}
+          <div class="addlist">
+            {#each app.splits as sp (sp.id)}
+              <button class="btn" onclick={() => append(sp.id)}>{sp.name}</button>
+            {/each}
+          </div>
+        {/if}
         {#each coming as p (p.index)}
           <div class="block">
             <i class="dot {p.kind}"></i>
@@ -288,6 +311,23 @@
     font: 500 13px/1 var(--ui);
     color: var(--ash);
     margin-bottom: 12px;
+  }
+  .h2row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+  .add {
+    height: 24px;
+    padding: 0 8px;
+    margin-top: -6px;
+    font-size: 12px;
+  }
+  .addlist {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 10px;
   }
   .block,
   .song {

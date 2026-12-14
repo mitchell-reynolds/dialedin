@@ -567,6 +567,7 @@ impl App {
                 ok(json!({ "repeat": repeat, "scale": scale }))
             }
             "session.start" => self.engine_waking_spotify(Command::Start(arg(&p, "plan")?)).await,
+            "session.append" => self.engine(Command::Append(arg(&p, "entries")?)).await,
             "session.stop" => self.engine(Command::Stop).await,
             "session.skip" => self.engine(Command::SkipPhase).await,
             "session.extend" => self.engine(Command::Extend(arg(&p, "ms")?)).await,

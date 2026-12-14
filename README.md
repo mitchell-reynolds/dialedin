@@ -7,7 +7,7 @@
 ## What it does
 
 - **Splits.** A split is a focus block & a rest block, each with its own playlist, album, artist, or Liked Songs. Save as many as you like: metal 45/15, neoclassical 25/5, whatever fits the work.
-- **Stacks.** Line up splits to fill your time, eg three 45/15 splits, then two 25/5.
+- **Stacks.** Line up splits to fill your time, eg three 45/15 splits, then two 25/5. Add more while a stack is running.
 - **Song-aware timing.** A block never chops a song at a random second. It ends on a song boundary inside a tolerance window, usually a little over. Skip as many songs as you want; the block still lands in the window.
 - **Locked focus.** While a focus block runs you can skip & queue songs, but you cannot switch to other music. Rest music can change any time, & so can anything that has not started yet.
 - **A finish time.** Have a call at 17:00? Set it. The remaining blocks rescale so the last one ends exactly then: the music fades out over a couple of minutes, then one soft bell.
