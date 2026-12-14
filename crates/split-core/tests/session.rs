@@ -497,3 +497,35 @@ async fn splits_can_be_added_to_a_running_stack() {
     let err = r.h.send(Command::Append(vec![one("c", "focus")])).await.unwrap_err();
     assert!(matches!(err, EngineError::Invalid(_)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn liked_songs_and_artists_work_as_music_too() {
+    // The built-in demo library has Liked Songs and artists.
+    let clock = Clock::virtual_at(T0, 1.0);
+    let sim = Arc::new(Sim::new(clock.clone(), 7));
+    let h = engine::spawn(sim.clone(), clock.clone(), Settings::default());
+    let r = Rig { sim, h, clock };
+    let artist = Source {
+        uri: "spotify:artist:simar0".into(),
+        kind: SourceKind::Artist,
+        name: "Anvil Choir".into(),
+        image_url: None,
+        subtitle: None,
+        total: None,
+    };
+    let sp = Split {
+        id: "x".into(),
+        name: "x".into(),
+        focus: Side { secs: 25 * 60, source: Some(Source::liked(None)), order: PlayOrder::Shuffle },
+        rest: Side { secs: 5 * 60, source: Some(artist), order: PlayOrder::InOrder },
+    };
+    r.h.send(Command::Start(StackPlan { entries: vec![StackEntry { split: sp, repeat: 1 }], finish_at_ms: None }))
+        .await
+        .unwrap();
+    assert!(r.sim.log().iter().any(|l| l.starts_with("play uris[")), "liked songs play as a list: {:?}", r.sim.log());
+    assert!(r.sim.is_playing());
+    let s = r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert!(in_window(phase_len(&s, 0), 25 * MIN), "focus ran {} ms", phase_len(&s, 0));
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:artist:simar0"));
+    r.until(20 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+}

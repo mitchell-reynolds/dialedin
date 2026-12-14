@@ -184,7 +184,7 @@
   }
   .presets {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
     gap: 12px;
     margin-top: 28px;
     max-width: 1040px;

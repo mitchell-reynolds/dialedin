@@ -85,7 +85,7 @@ The last block ignores song boundaries. Its end is a time. The volume ramps down
 
 `SpotifyApi` is a trait. `HttpSpotify` implements it over HTTPS; `Sim` implements it in memory with a play context, shuffle, repeat, an append-only queue, devices, volume, & playback that advances with an injected clock. The engine cannot tell them apart.
 
-- `cargo test -p split-core`: 52 tests. The session tests run whole stacks on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, finish times, pauses, the focus lock, outages at a boundary, the fade & bell ordering.
+- `cargo test -p split-core`: 53 tests. The session tests run whole stacks on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, finish times, pauses, the focus lock, outages at a boundary, the fade & bell ordering.
 - The HTTP layer is tested on recorded-shape JSON: the `item` vs `track` rename, null entries, missing fields, error mapping. PKCE is checked against the RFC 7636 test vector.
 - `npm run e2e`: the real UI in Chrome against the real engine & the simulator at 60x to 120x speed, start to bell.
 

@@ -74,7 +74,7 @@ The split editor offers these starting points. All of them are editable.
 
 ### Build from source
 
-You need [Rust](https://rustup.rs), Node 20.19 or later, & the Xcode command line tools (`xcode-select --install`).
+You need [Rust](https://rustup.rs) 1.92 or later (`rustup update`), Node 20.19 or later, & the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/mitchell-reynolds/split.git
