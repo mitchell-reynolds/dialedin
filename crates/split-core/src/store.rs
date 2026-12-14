@@ -1,0 +1,170 @@
+//! What Split remembers between launches: saved splits, the stack being
+//! built, settings, the Spotify Client ID. Plain JSON in the app data folder.
+//! Tokens live in a separate file readable only by the user.
+
+use crate::model::{Settings, Split};
+use crate::spotify::auth::{DEFAULT_PORT, Tokens};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct DraftEntry {
+    pub split_id: String,
+    pub repeat: u32,
+}
+
+/// The stack as the person left it in the builder.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StackDraft {
+    pub entries: Vec<DraftEntry>,
+    /// "HH:MM" local time, when a finish time is set.
+    pub finish_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppData {
+    pub version: u32,
+    pub client_id: Option<String>,
+    pub redirect_port: u16,
+    pub splits: Vec<Split>,
+    pub stack: StackDraft,
+    pub settings: Settings,
+}
+
+impl Default for AppData {
+    fn default() -> Self {
+        AppData {
+            version: 1,
+            client_id: None,
+            redirect_port: DEFAULT_PORT,
+            splits: Vec::new(),
+            stack: StackDraft::default(),
+            settings: Settings::default(),
+        }
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+    pub data: AppData,
+}
+
+impl Store {
+    /// Load from `dir`, starting fresh if nothing (or something unreadable) is there.
+    pub fn load(dir: impl Into<PathBuf>) -> Store {
+        let dir = dir.into();
+        let data = std::fs::read_to_string(dir.join("split.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Store { dir, data }
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        write_atomic(&self.dir.join("split.json"), &serde_json::to_vec_pretty(&self.data)?, false)
+    }
+
+    pub fn load_tokens(&self) -> Option<Tokens> {
+        let s = std::fs::read_to_string(self.dir.join("auth.json")).ok()?;
+        serde_json::from_str(&s).ok()
+    }
+
+    pub fn save_tokens(&self, t: &Tokens) -> io::Result<()> {
+        save_tokens_in(&self.dir, t)
+    }
+
+    pub fn clear_tokens(&self) {
+        let _ = std::fs::remove_file(self.dir.join("auth.json"));
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+pub fn save_tokens_in(dir: &Path, t: &Tokens) -> io::Result<()> {
+    write_atomic(&dir.join("auth.json"), &serde_json::to_vec(t)?, true)
+}
+
+/// Write to a temp file and rename, so a crash never leaves half a file.
+fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let _ = private;
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{PlayOrder, Side};
+
+    fn tmp() -> PathBuf {
+        let d = std::env::temp_dir().join(crate::util::new_id("split-test"));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn round_trips_and_survives_garbage() {
+        let dir = tmp();
+        let mut s = Store::load(&dir);
+        assert_eq!(s.data, AppData::default());
+        s.data.client_id = Some("abc".into());
+        s.data.splits.push(Split {
+            id: "s1".into(),
+            name: "Metal 45/15".into(),
+            focus: Side { secs: 2700, source: None, order: PlayOrder::Shuffle },
+            rest: Side { secs: 900, source: None, order: PlayOrder::InOrder },
+        });
+        s.data.stack.entries.push(DraftEntry { split_id: "s1".into(), repeat: 3 });
+        s.save().unwrap();
+        assert_eq!(Store::load(&dir).data, s.data);
+
+        std::fs::write(dir.join("split.json"), "{not json").unwrap();
+        assert_eq!(Store::load(&dir).data, AppData::default());
+        // Unknown and missing fields are fine (older or newer files).
+        std::fs::write(dir.join("split.json"), r#"{"client_id":"x","future_field":1}"#).unwrap();
+        let s = Store::load(&dir);
+        assert_eq!(s.data.client_id.as_deref(), Some("x"));
+        assert_eq!(s.data.settings.wind_down_secs, 150);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tokens_are_private_to_the_user() {
+        let dir = tmp();
+        let s = Store::load(&dir);
+        assert!(s.load_tokens().is_none());
+        let t = Tokens { access_token: "a".into(), refresh_token: Some("r".into()), expires_at_ms: 5, scope: String::new() };
+        s.save_tokens(&t).unwrap();
+        assert_eq!(s.load_tokens(), Some(t));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("auth.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        s.clear_tokens();
+        assert!(s.load_tokens().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

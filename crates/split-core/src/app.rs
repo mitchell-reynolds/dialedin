@@ -1,0 +1,701 @@
+//! The application facade.
+//!
+//! Everything a UI can do goes through `App::rpc(method, params)` and
+//! everything it needs to know arrives as an `AppEvent`. The desktop shell and
+//! the browser dev server are both thin adapters over these two things, which
+//! keeps the platform code tiny and lets the whole app be tested headless.
+
+use crate::clock::Clock;
+use crate::engine::{self, Command, EngineError, EngineEvent, EngineHandle, Snapshot};
+use crate::model::*;
+use crate::schedule;
+use crate::spotify::auth::{self, TokenSource, Tokens};
+use crate::spotify::http::HttpSpotify;
+use crate::spotify::sim::Sim;
+use crate::spotify::{AlbumRef, RepeatMode, SpotifyApi, SpotifyError, UserProfile};
+use crate::store::{StackDraft, Store, save_tokens_in};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{RwLock, broadcast};
+use tokio::task::JoinHandle;
+
+pub struct AppOptions {
+    pub data_dir: PathBuf,
+    /// Opens a URL in the person's browser (for the Spotify sign-in).
+    pub open_url: Arc<dyn Fn(&str) + Send + Sync>,
+    /// Starts the Spotify app in the background, if it is installed.
+    pub launch_spotify: Arc<dyn Fn() + Send + Sync>,
+    pub platform: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AppEvent {
+    Status { status: Status },
+    Snapshot { snapshot: Arc<Snapshot> },
+    Bell,
+    Toast { level: String, message: String },
+    PhaseChanged { kind: PhaseKind, split_name: String, source_name: String, index: usize },
+    SessionDone,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Status {
+    /// "disconnected", "connecting" or "connected".
+    pub connection: &'static str,
+    pub demo: bool,
+    pub user: Option<UserProfile>,
+    pub client_id: Option<String>,
+    pub redirect_uri: String,
+    /// While connecting: the sign-in URL, in case the browser did not open.
+    pub auth_url: Option<String>,
+    pub auth_error: Option<String>,
+    pub settings: Settings,
+    pub version: &'static str,
+    pub platform: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RpcError {
+    pub code: String,
+    pub message: String,
+}
+
+impl RpcError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        RpcError { code: code.into(), message: message.into() }
+    }
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid", message)
+    }
+}
+
+impl From<SpotifyError> for RpcError {
+    fn from(e: SpotifyError) -> Self {
+        let code = match &e {
+            SpotifyError::Unauthorized => "unauthorized",
+            SpotifyError::PremiumRequired => "premium",
+            SpotifyError::NoDevice => "no_device",
+            SpotifyError::RateLimited(_) => "rate_limited",
+            SpotifyError::NotFound => "not_found",
+            SpotifyError::Forbidden(_) => "forbidden",
+            SpotifyError::Network(_) => "network",
+            SpotifyError::Api { .. } => "error",
+        };
+        RpcError::new(code, e.to_string())
+    }
+}
+
+impl From<EngineError> for RpcError {
+    fn from(e: EngineError) -> Self {
+        match e {
+            EngineError::Spotify(s) => s.into(),
+            EngineError::Locked(m) => RpcError::new("locked", m),
+            EngineError::Invalid(m) => RpcError::new("invalid", m),
+            EngineError::Gone => RpcError::new("not_connected", "Split is not connected to Spotify."),
+        }
+    }
+}
+
+type Rpc = Result<Value, RpcError>;
+
+struct Conn {
+    api: Arc<dyn SpotifyApi>,
+    engine: EngineHandle,
+    user: UserProfile,
+    demo: bool,
+    clock: Clock,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+struct Pending {
+    url: String,
+    task: JoinHandle<()>,
+}
+
+struct Inner {
+    opts: AppOptions,
+    store: Mutex<Store>,
+    conn: RwLock<Option<Conn>>,
+    events: broadcast::Sender<AppEvent>,
+    login: Mutex<Option<Pending>>,
+    auth_error: Mutex<Option<String>>,
+    http: reqwest::Client,
+}
+
+#[derive(Clone)]
+pub struct App(Arc<Inner>);
+
+fn arg<T: DeserializeOwned>(p: &Value, key: &str) -> Result<T, RpcError> {
+    serde_json::from_value(p.get(key).cloned().unwrap_or(Value::Null))
+        .map_err(|e| RpcError::invalid(format!("Bad parameter \"{key}\": {e}")))
+}
+
+fn ok<T: Serialize>(v: T) -> Rpc {
+    serde_json::to_value(v).map_err(|e| RpcError::new("error", e.to_string()))
+}
+
+impl App {
+    pub fn new(opts: AppOptions) -> App {
+        let store = Store::load(&opts.data_dir);
+        let (events, _) = broadcast::channel(256);
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("Split/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(12))
+            .build()
+            .unwrap_or_default();
+        App(Arc::new(Inner {
+            opts,
+            store: Mutex::new(store),
+            conn: RwLock::new(None),
+            events,
+            login: Mutex::new(None),
+            auth_error: Mutex::new(None),
+            http,
+        }))
+    }
+
+    /// Reconnect with saved tokens, if there are any. Call once at startup.
+    pub async fn boot(&self) {
+        let tokens = self.0.store.lock().unwrap().load_tokens();
+        if let Some(t) = tokens {
+            if let Err(e) = self.connect_real(t).await {
+                tracing::warn!("saved Spotify session could not be restored: {}", e.message);
+                if e.code == "unauthorized" {
+                    self.0.store.lock().unwrap().clear_tokens();
+                }
+                self.emit_status().await;
+            }
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
+        self.0.events.subscribe()
+    }
+
+    pub async fn status(&self) -> Status {
+        let (client_id, port, settings) = {
+            let s = self.0.store.lock().unwrap();
+            (s.data.client_id.clone(), s.data.redirect_port, s.data.settings.clone())
+        };
+        let auth_url = self.0.login.lock().unwrap().as_ref().map(|p| p.url.clone());
+        let conn = self.0.conn.read().await;
+        Status {
+            connection: match (&*conn, &auth_url) {
+                (Some(_), _) => "connected",
+                (None, Some(_)) => "connecting",
+                _ => "disconnected",
+            },
+            demo: conn.as_ref().is_some_and(|c| c.demo),
+            user: conn.as_ref().map(|c| c.user.clone()),
+            client_id,
+            redirect_uri: auth::redirect_uri(port),
+            auth_url,
+            auth_error: self.0.auth_error.lock().unwrap().clone(),
+            settings,
+            version: env!("CARGO_PKG_VERSION"),
+            platform: self.0.opts.platform.clone(),
+        }
+    }
+
+    /// The latest engine snapshot, if connected.
+    pub async fn snapshot(&self) -> Option<Arc<Snapshot>> {
+        self.0.conn.read().await.as_ref().map(|c| c.engine.snapshot())
+    }
+
+    async fn emit_status(&self) {
+        let status = self.status().await;
+        let _ = self.0.events.send(AppEvent::Status { status });
+    }
+
+    // ---- Connections ----
+
+    async fn install(&self, api: Arc<dyn SpotifyApi>, clock: Clock, user: UserProfile, demo: bool) {
+        let settings = self.0.store.lock().unwrap().data.settings.clone();
+        let engine = engine::spawn(api.clone(), clock.clone(), settings);
+        let mut tasks = Vec::new();
+
+        let mut watch = engine.watch();
+        let events = self.0.events.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let snapshot = watch.borrow_and_update().clone();
+                let _ = events.send(AppEvent::Snapshot { snapshot });
+                if watch.changed().await.is_err() {
+                    break;
+                }
+            }
+        }));
+
+        let mut sub = engine.subscribe();
+        let events = self.0.events.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let e = match sub.recv().await {
+                    Ok(e) => e,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                let _ = events.send(match e {
+                    EngineEvent::Bell => AppEvent::Bell,
+                    EngineEvent::Toast { level, message } => AppEvent::Toast { level, message },
+                    EngineEvent::SessionDone => AppEvent::SessionDone,
+                    EngineEvent::PhaseChanged { kind, split_name, source_name, index } => {
+                        AppEvent::PhaseChanged { kind, split_name, source_name, index }
+                    }
+                });
+            }
+        }));
+
+        let old = self.0.conn.write().await.replace(Conn { api, engine, user, demo, clock, tasks });
+        if let Some(old) = old {
+            for t in old.tasks {
+                t.abort();
+            }
+        }
+        *self.0.auth_error.lock().unwrap() = None;
+        self.emit_status().await;
+    }
+
+    async fn disconnect(&self) {
+        if let Some(old) = self.0.conn.write().await.take() {
+            for t in old.tasks {
+                t.abort();
+            }
+        }
+    }
+
+    async fn connect_real(&self, tokens: Tokens) -> Result<(), RpcError> {
+        let (client_id, dir) = {
+            let s = self.0.store.lock().unwrap();
+            (s.data.client_id.clone(), s.dir().to_path_buf())
+        };
+        let client_id = client_id.ok_or_else(|| RpcError::invalid("Add your Spotify Client ID first."))?;
+        let source = Arc::new(TokenSource::new(client_id, self.0.http.clone(), tokens, move |t| {
+            if let Err(e) = save_tokens_in(&dir, t) {
+                tracing::warn!("could not save Spotify tokens: {e}");
+            }
+        }));
+        let api: Arc<dyn SpotifyApi> = Arc::new(HttpSpotify::new(self.0.http.clone(), source));
+        let user = api.me().await?;
+        self.install(api, Clock::wall(), user, false).await;
+        Ok(())
+    }
+
+    async fn start_login(&self) -> Rpc {
+        let (client_id, port) = {
+            let s = self.0.store.lock().unwrap();
+            (s.data.client_id.clone(), s.data.redirect_port)
+        };
+        let client_id = client_id.ok_or_else(|| RpcError::invalid("Add your Spotify Client ID first."))?;
+        self.cancel_login();
+        let login = auth::begin_login(&client_id, port).await.map_err(|e| RpcError::new("auth", e.to_string()))?;
+        let url = login.url.clone();
+        (self.0.opts.open_url)(&url);
+        let app = self.clone();
+        let http = self.0.http.clone();
+        let task = tokio::spawn(async move {
+            let result = login.finish(&http, Duration::from_secs(300), crate::clock::wall_ms()).await;
+            app.0.login.lock().unwrap().take();
+            match result {
+                Ok(tokens) => {
+                    if let Err(e) = app.0.store.lock().unwrap().save_tokens(&tokens) {
+                        tracing::warn!("could not save Spotify tokens: {e}");
+                    }
+                    if let Err(e) = app.connect_real(tokens).await {
+                        *app.0.auth_error.lock().unwrap() = Some(e.message);
+                        app.emit_status().await;
+                    }
+                }
+                Err(e) => {
+                    *app.0.auth_error.lock().unwrap() = Some(e.to_string());
+                    app.emit_status().await;
+                }
+            }
+        });
+        *self.0.login.lock().unwrap() = Some(Pending { url: url.clone(), task });
+        *self.0.auth_error.lock().unwrap() = None;
+        self.emit_status().await;
+        Ok(json!({ "url": url }))
+    }
+
+    fn cancel_login(&self) {
+        if let Some(p) = self.0.login.lock().unwrap().take() {
+            p.task.abort();
+        }
+    }
+
+    /// Run against the simulated Spotify at `rate` times real speed.
+    pub async fn start_demo(&self, rate: f64) {
+        self.cancel_login();
+        let clock = Clock::virtual_now(rate.clamp(1.0, 600.0));
+        let sim = Arc::new(Sim::new(clock.clone(), 2026));
+        let user = sim.me().await.expect("simulated profile");
+        self.install(sim, clock, user, true).await;
+    }
+
+    async fn conn(&self) -> Result<(Arc<dyn SpotifyApi>, EngineHandle, Clock), RpcError> {
+        let c = self.0.conn.read().await;
+        let c = c.as_ref().ok_or_else(|| RpcError::new("not_connected", "Connect to Spotify first."))?;
+        Ok((c.api.clone(), c.engine.clone(), c.clock.clone()))
+    }
+
+    fn save(&self) -> Result<(), RpcError> {
+        self.0.store.lock().unwrap().save().map_err(|e| RpcError::new("error", format!("Could not save: {e}")))
+    }
+
+    // ---- The command surface ----
+
+    pub async fn rpc(&self, method: &str, p: Value) -> Rpc {
+        match method {
+            "app.status" => ok(self.status().await),
+            "app.snapshot" => ok(self.snapshot().await),
+            "app.visible" => {
+                if let Ok((_, engine, _)) = self.conn().await {
+                    engine.send(Command::SetVisible(arg(&p, "visible")?)).await?;
+                }
+                ok(())
+            }
+
+            "auth.set_client_id" => {
+                let id: String = arg(&p, "client_id")?;
+                let id = id.trim().to_string();
+                if id.len() < 16 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err(RpcError::invalid("That does not look like a Spotify Client ID (32 letters and digits)."));
+                }
+                self.0.store.lock().unwrap().data.client_id = Some(id);
+                self.save()?;
+                self.emit_status().await;
+                ok(())
+            }
+            "auth.connect" => self.start_login().await,
+            "auth.cancel" => {
+                self.cancel_login();
+                self.emit_status().await;
+                ok(())
+            }
+            "auth.logout" | "demo.stop" => {
+                self.cancel_login();
+                let was_demo = self.0.conn.read().await.as_ref().is_some_and(|c| c.demo);
+                self.disconnect().await;
+                if !was_demo {
+                    self.0.store.lock().unwrap().clear_tokens();
+                }
+                self.emit_status().await;
+                ok(())
+            }
+            "demo.start" => {
+                let rate: Option<f64> = arg(&p, "rate")?;
+                self.start_demo(rate.unwrap_or(1.0)).await;
+                ok(())
+            }
+            "spotify.launch" => {
+                (self.0.opts.launch_spotify)();
+                if let Ok((_, engine, _)) = self.conn().await {
+                    tokio::spawn(async move {
+                        for _ in 0..4 {
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                            let _ = engine.send(Command::Refresh).await;
+                        }
+                    });
+                }
+                ok(())
+            }
+
+            "library.playlists" => {
+                let (api, ..) = self.conn().await?;
+                let offset: Option<u32> = arg(&p, "offset")?;
+                ok(api.my_playlists(offset.unwrap_or(0), 50).await?)
+            }
+            "library.albums" => {
+                let (api, ..) = self.conn().await?;
+                let offset: Option<u32> = arg(&p, "offset")?;
+                ok(api.saved_albums(offset.unwrap_or(0), 50).await?)
+            }
+            "library.artists" => {
+                let (api, ..) = self.conn().await?;
+                ok(api.followed_artists(arg(&p, "after")?, 50).await?)
+            }
+            "library.liked" => {
+                let (api, ..) = self.conn().await?;
+                let offset: Option<u32> = arg(&p, "offset")?;
+                ok(api.liked_tracks(offset.unwrap_or(0), 50).await?)
+            }
+            "catalog.playlist" => {
+                let (api, ..) = self.conn().await?;
+                let id: String = arg(&p, "id")?;
+                let playlist = api.playlist(&id).await?;
+                // Spotify shares the contents only for playlists the user owns
+                // or collaborates on. Others can still be played.
+                let tracks = match api.playlist_tracks(&id, 0, 100).await {
+                    Ok(t) => Some(t),
+                    Err(SpotifyError::Forbidden(_) | SpotifyError::NotFound) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                ok(json!({ "playlist": playlist, "tracks": tracks }))
+            }
+            "catalog.playlist_tracks" => {
+                let (api, ..) = self.conn().await?;
+                let id: String = arg(&p, "id")?;
+                let offset: Option<u32> = arg(&p, "offset")?;
+                ok(api.playlist_tracks(&id, offset.unwrap_or(0), 100).await?)
+            }
+            "catalog.album" => {
+                let (api, ..) = self.conn().await?;
+                let id: String = arg(&p, "id")?;
+                let album = api.album(&id).await?;
+                let mut tracks = api.album_tracks(&id, 0, 50).await?;
+                for t in &mut tracks.items {
+                    if t.image_url.is_none() {
+                        t.image_url = album.image_url.clone();
+                    }
+                    if t.album.is_none() {
+                        t.album = Some(AlbumRef { id: album.id.clone(), name: album.name.clone() });
+                    }
+                }
+                ok(json!({ "album": album, "tracks": tracks }))
+            }
+            "catalog.artist" => {
+                let (api, ..) = self.conn().await?;
+                let id: String = arg(&p, "id")?;
+                let artist = api.artist(&id).await?;
+                let albums = api.artist_albums(&id, 0, 50).await?;
+                ok(json!({ "artist": artist, "albums": albums }))
+            }
+            "catalog.search" => {
+                let (api, ..) = self.conn().await?;
+                let q: String = arg(&p, "q")?;
+                let offset: Option<u32> = arg(&p, "offset")?;
+                if q.trim().is_empty() {
+                    return ok(crate::spotify::SearchResults::default());
+                }
+                ok(api.search(q.trim(), offset.unwrap_or(0)).await?)
+            }
+
+            "player.play" => {
+                let cmd = Command::PlaySource {
+                    source: arg(&p, "source")?,
+                    order: arg(&p, "order")?,
+                    track_uri: arg(&p, "track_uri")?,
+                };
+                self.engine(cmd).await
+            }
+            "player.pause" => self.engine(Command::Pause).await,
+            "player.resume" => self.engine(Command::Resume).await,
+            "player.next" => self.engine(Command::Next).await,
+            "player.previous" => self.engine(Command::Previous).await,
+            "player.seek" => self.engine(Command::Seek(arg(&p, "ms")?)).await,
+            "player.volume" => self.engine(Command::Volume(arg(&p, "percent")?)).await,
+            "player.shuffle" => self.engine(Command::Shuffle(arg(&p, "on")?)).await,
+            "player.repeat" => self.engine(Command::Repeat(arg::<RepeatMode>(&p, "mode")?)).await,
+            "player.transfer" => self.engine(Command::Transfer(arg(&p, "device_id")?)).await,
+            "player.queue" => self.engine(Command::QueueAdd(arg(&p, "uri")?)).await,
+            "player.refresh" => self.engine(Command::Refresh).await,
+
+            "splits.list" => ok(self.0.store.lock().unwrap().data.splits.clone()),
+            "splits.save" => {
+                let mut split: Split = arg(&p, "split")?;
+                if split.name.trim().is_empty() {
+                    return Err(RpcError::invalid("Give the split a name."));
+                }
+                {
+                    let mut s = self.0.store.lock().unwrap();
+                    if split.id.is_empty() {
+                        split.id = crate::util::new_id("split");
+                    }
+                    match s.data.splits.iter_mut().find(|x| x.id == split.id) {
+                        Some(existing) => *existing = split.clone(),
+                        None => s.data.splits.push(split.clone()),
+                    }
+                }
+                self.save()?;
+                ok(split)
+            }
+            "splits.delete" => {
+                let id: String = arg(&p, "id")?;
+                {
+                    let mut s = self.0.store.lock().unwrap();
+                    s.data.splits.retain(|x| x.id != id);
+                    s.data.stack.entries.retain(|e| e.split_id != id);
+                }
+                self.save()?;
+                ok(())
+            }
+            "stack.get" => ok(self.0.store.lock().unwrap().data.stack.clone()),
+            "stack.set" => {
+                let draft: StackDraft = arg(&p, "stack")?;
+                self.0.store.lock().unwrap().data.stack = draft;
+                self.save()?;
+                ok(())
+            }
+
+            "session.preview" => {
+                let plan: StackPlan = arg(&p, "plan")?;
+                let now = match self.conn().await {
+                    Ok((_, _, clock)) => clock.now_ms(),
+                    Err(_) => crate::clock::wall_ms(),
+                };
+                ok(schedule::preview(&plan, now))
+            }
+            "session.suggest" => {
+                let (repeat, scale) = schedule::suggest_repeat(arg(&p, "avail_ms")?, arg(&p, "split_ms")?);
+                ok(json!({ "repeat": repeat, "scale": scale }))
+            }
+            "session.start" => self.engine(Command::Start(arg(&p, "plan")?)).await,
+            "session.stop" => self.engine(Command::Stop).await,
+            "session.skip" => self.engine(Command::SkipPhase).await,
+            "session.extend" => self.engine(Command::Extend(arg(&p, "ms")?)).await,
+            "session.dismiss" => self.engine(Command::Dismiss).await,
+            "session.set_source" => {
+                let cmd = Command::SetSource { kind: arg(&p, "kind")?, source: arg(&p, "source")?, order: arg(&p, "order")? };
+                self.engine(cmd).await
+            }
+
+            "settings.set" => {
+                let settings: Settings = arg(&p, "settings")?;
+                self.0.store.lock().unwrap().data.settings = settings.clone();
+                self.save()?;
+                if let Ok((_, engine, _)) = self.conn().await {
+                    engine.send(Command::UpdateSettings(settings)).await?;
+                }
+                self.emit_status().await;
+                ok(())
+            }
+
+            other => Err(RpcError::new("unknown_method", format!("Unknown method \"{other}\"."))),
+        }
+    }
+
+    async fn engine(&self, cmd: Command) -> Rpc {
+        let (_, engine, _) = self.conn().await?;
+        engine.send(cmd).await?;
+        ok(())
+    }
+}
+
+/// Open a URL in the default browser.
+pub fn open_in_browser(url: &str) {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if let Err(e) = result {
+        tracing::warn!("could not open the browser: {e}");
+    }
+}
+
+/// Start the Spotify desktop app without bringing it to the front.
+pub fn launch_spotify_app() {
+    let result = if cfg!(target_os = "macos") {
+        // -g: do not activate, -j: launch hidden.
+        std::process::Command::new("open").args(["-g", "-j", "-a", "Spotify"]).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd").args(["/C", "start", "", "spotify:"]).spawn()
+    } else {
+        std::process::Command::new("spotify").spawn()
+    };
+    if let Err(e) = result {
+        tracing::warn!("could not start Spotify: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> (App, PathBuf) {
+        let dir = std::env::temp_dir().join(crate::util::new_id("split-app"));
+        let app = App::new(AppOptions {
+            data_dir: dir.clone(),
+            open_url: Arc::new(|_| {}),
+            launch_spotify: Arc::new(|| {}),
+            platform: "test".into(),
+        });
+        (app, dir)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn demo_session_over_rpc() {
+        let (app, dir) = app();
+        let st = app.rpc("app.status", json!({})).await.unwrap();
+        assert_eq!(st["connection"], "disconnected");
+        assert_eq!(st["redirect_uri"], "http://127.0.0.1:8888/callback");
+        assert_eq!(app.rpc("library.playlists", json!({})).await.unwrap_err().code, "not_connected");
+
+        let mut events = app.subscribe();
+        app.rpc("demo.start", json!({ "rate": 1 })).await.unwrap();
+        let st = app.rpc("app.status", json!({})).await.unwrap();
+        assert_eq!((st["connection"].as_str(), st["demo"].as_bool()), (Some("connected"), Some(true)));
+
+        let lists = app.rpc("library.playlists", json!({})).await.unwrap();
+        let focus = lists["items"][0].clone();
+        let rest = lists["items"][3].clone();
+        assert_eq!(focus["name"], "Iron Hours");
+        // A followed playlist has no readable tracks but still has a page.
+        let followed = app.rpc("catalog.playlist", json!({ "id": lists["items"][5]["id"] })).await.unwrap();
+        assert!(followed["tracks"].is_null());
+        let owned = app.rpc("catalog.playlist", json!({ "id": focus["id"] })).await.unwrap();
+        assert_eq!(owned["tracks"]["items"].as_array().unwrap().len(), 44);
+
+        let source = |pl: &Value| json!({ "uri": pl["uri"], "kind": "playlist", "name": pl["name"], "total": pl["total"] });
+        let split = app
+            .rpc(
+                "splits.save",
+                json!({ "split": { "id": "", "name": "Metal 45/15",
+                    "focus": { "secs": 2700, "source": source(&focus), "order": "shuffle" },
+                    "rest": { "secs": 900, "source": source(&rest), "order": "shuffle" } } }),
+            )
+            .await
+            .unwrap();
+        assert!(split["id"].as_str().unwrap().starts_with("split_"));
+        let plan = json!({ "entries": [{ "split": split, "repeat": 2 }] });
+        let preview = app.rpc("session.preview", json!({ "plan": plan })).await.unwrap();
+        assert_eq!(preview["blocks"].as_array().unwrap().len(), 4);
+        assert_eq!(preview["nominal_ms"], 7_200_000);
+
+        app.rpc("session.start", json!({ "plan": plan })).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let snap = app.rpc("app.snapshot", json!({})).await.unwrap();
+        assert_eq!(snap["session"]["status"], "running");
+        assert_eq!(snap["session"]["phases"][0]["kind"], "focus");
+        assert_eq!(snap["playback"]["is_playing"], true);
+        let err = app.rpc("player.play", json!({ "source": source(&rest) })).await.unwrap_err();
+        assert_eq!(err.code, "locked");
+
+        // Events reached subscribers.
+        let mut kinds = std::collections::HashSet::new();
+        while let Ok(e) = events.try_recv() {
+            kinds.insert(serde_json::to_value(&e).unwrap()["type"].as_str().unwrap().to_string());
+        }
+        assert!(kinds.contains("status") && kinds.contains("snapshot") && kinds.contains("phase_changed"), "{kinds:?}");
+
+        // Saved data survives a restart.
+        let again = App::new(AppOptions {
+            data_dir: dir.clone(),
+            open_url: Arc::new(|_| {}),
+            launch_spotify: Arc::new(|| {}),
+            platform: "test".into(),
+        });
+        assert_eq!(again.rpc("splits.list", json!({})).await.unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(app.rpc("nope", json!({})).await.unwrap_err().code, "unknown_method");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_id_is_validated() {
+        let (app, dir) = app();
+        assert!(app.rpc("auth.set_client_id", json!({ "client_id": "nope" })).await.is_err());
+        assert_eq!(app.rpc("auth.connect", json!({})).await.unwrap_err().code, "invalid");
+        app.rpc("auth.set_client_id", json!({ "client_id": " 0123456789abcdef0123456789abcdef " })).await.unwrap();
+        let st = app.status().await;
+        assert_eq!(st.client_id.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

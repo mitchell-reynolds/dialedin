@@ -7,10 +7,12 @@
 //! - `spotify`: the API trait, the HTTP client, PKCE auth, and a simulator.
 //! - `app`: persistence and the JSON command surface used by the UI shells.
 
+pub mod app;
 pub mod clock;
 pub mod engine;
 pub mod landing;
 pub mod model;
 pub mod schedule;
 pub mod spotify;
+pub mod store;
 pub mod util;

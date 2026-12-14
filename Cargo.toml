@@ -12,7 +12,7 @@ repository = "https://github.com/mitchell-reynolds/split"
 rust-version = "1.92"
 
 [workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
 tracing = "0.1"
