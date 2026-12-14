@@ -354,6 +354,25 @@ impl App {
         match method {
             "app.status" => ok(self.status().await),
             "app.snapshot" => ok(self.snapshot().await),
+            "app.open" => {
+                // Only a few known sites can be opened from the UI.
+                const ALLOWED: &[&str] = &[
+                    "https://developer.spotify.com/",
+                    "https://open.spotify.com/",
+                    "https://www.spotify.com/",
+                    "https://github.com/",
+                ];
+                let url: String = arg(&p, "url")?;
+                if !ALLOWED.iter().any(|a| url.starts_with(a)) {
+                    return Err(RpcError::invalid("That link cannot be opened from Split."));
+                }
+                (self.0.opts.open_url)(&url);
+                ok(())
+            }
+            "app.test_bell" => {
+                let _ = self.0.events.send(AppEvent::Bell);
+                ok(())
+            }
             "app.visible" => {
                 if let Ok((_, engine, _)) = self.conn().await {
                     engine.send(Command::SetVisible(arg(&p, "visible")?)).await?;

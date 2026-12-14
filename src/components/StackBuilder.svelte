@@ -126,7 +126,7 @@
 
     {#if preview && rows.length > 0}
       <section class="plan">
-        <Timeline blocks={preview.blocks} height={16} />
+        <Timeline blocks={preview.blocks} height={16} plan />
         <div class="ends">
           <span>Starts now, {clock(preview.start_ms)}</span>
           <span class="num">{span(Math.round((preview.end_ms - preview.start_ms) / 1000))}</span>

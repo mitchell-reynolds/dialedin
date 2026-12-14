@@ -1,0 +1,104 @@
+//! The macOS shell around the Split core.
+//!
+//! All behavior lives in `split-core`. This file only adapts it to the
+//! desktop: one `rpc` command, one event channel, a menu bar item that shows
+//! the time left, a window that hides instead of quitting, and the bell.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bell;
+mod tray;
+
+use split_core::app::{App, AppEvent, AppOptions, RpcError, launch_spotify_app, open_in_browser};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tokio::sync::broadcast::error::RecvError;
+
+/// The only command the UI can call. Everything else is inside the core.
+#[tauri::command]
+async fn rpc(core: tauri::State<'_, App>, method: String, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+    core.rpc(&method, params).await
+}
+
+pub fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .init();
+
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let core = App::new(AppOptions {
+                data_dir,
+                open_url: Arc::new(|url| open_in_browser(url)),
+                launch_spotify: Arc::new(launch_spotify_app),
+                platform: std::env::consts::OS.to_string(),
+            });
+            app.manage(core.clone());
+
+            let bell_path = app.path().resolve("resources/bell.wav", tauri::path::BaseDirectory::Resource).ok();
+            let tray_state = tray::build(app.handle())?;
+
+            // Engine events go to the window, the menu bar, and the bell.
+            let mut events = core.subscribe();
+            let handle = app.handle().clone();
+            let state = tray_state.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let ev = match events.recv().await {
+                        Ok(ev) => ev,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    };
+                    match &ev {
+                        AppEvent::Bell => bell::ring(bell_path.as_deref()),
+                        AppEvent::Snapshot { snapshot } => state.set(Some(snapshot.clone())),
+                        AppEvent::Status { status } if status.connection != "connected" => state.set(None),
+                        _ => {}
+                    }
+                    let _ = handle.emit("split-event", &ev);
+                }
+            });
+
+            // SPLIT_DEMO=30 starts against the simulated Spotify at 30x speed.
+            tauri::async_runtime::spawn(async move {
+                match std::env::var("SPLIT_DEMO").ok().and_then(|r| r.parse::<f64>().ok()) {
+                    Some(rate) => core.start_demo(rate).await,
+                    None => core.boot().await,
+                }
+            });
+
+            tray::run_clock(app.handle().clone(), tray_state);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // On macOS the red button hides the window; Split keeps running in
+            // the menu bar. Cmd+Q quits.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if cfg!(target_os = "macos") {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![rpc])
+        .build(tauri::generate_context!())
+        .expect("failed to start Split");
+
+    app.run(|handle, event| {
+        // Clicking the dock icon brings the window back.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            show_main(handle);
+        }
+        let _: (&tauri::AppHandle, &RunEvent) = (handle, &event);
+    });
+}

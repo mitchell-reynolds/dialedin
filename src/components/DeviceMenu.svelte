@@ -35,7 +35,7 @@
     <div class="menu" role="menu">
       <p class="head">Play on</p>
       {#each devices as d (d.id)}
-        <button class="dev" role="menuitemradio" aria-checked={d.is_active} aria-selected={d.is_active} disabled={d.is_restricted} onclick={() => pick(d.id)}>
+        <button class="dev" class:on={d.is_active} role="menuitemradio" aria-checked={d.is_active} disabled={d.is_restricted} onclick={() => pick(d.id)}>
           <Icon name={iconFor(d.kind)} />
           <span class="truncate">{d.name}</span>
           {#if d.is_active}<Icon name="check" size={16} />{/if}

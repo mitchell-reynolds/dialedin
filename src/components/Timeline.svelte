@@ -11,7 +11,13 @@
     state?: string;
   }
 
-  let { blocks, now = null, height = 14 }: { blocks: Block[]; now?: number | null; height?: number } = $props();
+  // `plan` draws every block at full strength (a preview, nothing has run yet).
+  let {
+    blocks,
+    now = null,
+    height = 14,
+    plan = false,
+  }: { blocks: Block[]; now?: number | null; height?: number; plan?: boolean } = $props();
 
   const start = $derived(blocks.length ? blocks[0].start_ms : 0);
   const end = $derived(blocks.length ? blocks[blocks.length - 1].end_ms : 1);
@@ -19,7 +25,7 @@
   const head = $derived(now == null ? null : Math.max(0, Math.min(1, (now - start) / total)));
 </script>
 
-<div class="timeline" style:height="{height}px" role="img" aria-label="Stack timeline">
+<div class="timeline" class:plan style:height="{height}px" role="img" aria-label="Stack timeline">
   {#each blocks as b, i (i)}
     {@const w = Math.max(0, b.end_ms - b.start_ms) / total}
     {#if b.kind === "focus" && i > 0}
@@ -59,8 +65,12 @@
   .block.rest {
     box-shadow: inset 0 0 0 1px rgba(157, 180, 192, 0.45);
   }
-  .block.focus.done {
+  .block.focus.done,
+  .plan .block.focus {
     background: var(--focus);
+  }
+  .plan .block.rest {
+    box-shadow: inset 0 0 0 1.5px var(--rest);
   }
   .block.rest.done {
     background: var(--rest);

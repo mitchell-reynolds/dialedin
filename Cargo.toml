@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/split-core", "crates/split-devserver"]
+members = ["crates/split-core", "crates/split-devserver", "src-tauri"]
 default-members = ["crates/split-core", "crates/split-devserver"]
 
 [workspace.package]

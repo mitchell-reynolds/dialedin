@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may listen for engine events and call the single rpc command.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
