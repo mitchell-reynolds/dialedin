@@ -1,0 +1,25 @@
+[package]
+name = "split-core"
+description = "Session engine for Split: a focus timer that runs on Spotify playlists"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+thiserror = "2"
+async-trait = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "form", "query", "http2"] }
+sha2 = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
