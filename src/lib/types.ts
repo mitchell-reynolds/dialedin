@@ -1,0 +1,239 @@
+// Shapes shared with the Rust core (crates/split-core). Field names match the
+// JSON the core produces, so nothing is renamed on the way in or out.
+
+export type SourceKind = "playlist" | "album" | "artist" | "liked";
+export type PlayOrder = "shuffle" | "in_order";
+export type PhaseKind = "focus" | "rest";
+export type RepeatMode = "off" | "context" | "track";
+
+export interface Source {
+  uri: string;
+  kind: SourceKind;
+  name: string;
+  image_url?: string | null;
+  subtitle?: string | null;
+  total?: number | null;
+}
+
+export interface Side {
+  secs: number;
+  source: Source | null;
+  order: PlayOrder;
+}
+
+export interface Split {
+  id: string;
+  name: string;
+  focus: Side;
+  rest: Side;
+}
+
+export interface StackEntry {
+  split: Split;
+  repeat: number;
+}
+
+export interface StackPlan {
+  entries: StackEntry[];
+  finish_at_ms?: number | null;
+}
+
+export interface DraftEntry {
+  split_id: string;
+  repeat: number;
+}
+
+export interface StackDraft {
+  entries: DraftEntry[];
+  finish_at: string | null;
+}
+
+export interface Settings {
+  wind_down_secs: number;
+  bell: boolean;
+  lead_ms: number;
+  cut_fade_secs: number;
+  launch_spotify: boolean;
+  pause_at_end: boolean;
+  tutorial_seen: boolean;
+}
+
+export interface ArtistRef {
+  id: string;
+  name: string;
+}
+
+export interface Track {
+  uri: string;
+  id: string;
+  name: string;
+  artists: ArtistRef[];
+  album?: { id: string; name: string } | null;
+  duration_ms: number;
+  image_url?: string | null;
+  explicit: boolean;
+  playable: boolean;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: string;
+  is_active: boolean;
+  volume_percent?: number | null;
+  supports_volume: boolean;
+  is_restricted: boolean;
+}
+
+export interface Playback {
+  device: Device;
+  is_playing: boolean;
+  progress_ms: number;
+  item?: Track | null;
+  context_uri?: string | null;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  fetched_at_ms: number;
+}
+
+export type LandingMode = "open" | "track_end" | "after_next" | "landing" | "cut" | "final";
+
+export interface PhaseView {
+  index: number;
+  entry: number;
+  round: number;
+  split_name: string;
+  kind: PhaseKind;
+  source: Source;
+  order: PlayOrder;
+  nominal_ms: number;
+  start_ms: number;
+  end_ms: number;
+  state: "done" | "current" | "upcoming";
+}
+
+export interface SessionView {
+  id: number;
+  status: "running" | "paused" | "wind_down" | "done";
+  phases: PhaseView[];
+  current: number;
+  started_at_ms: number;
+  ends_at_ms: number;
+  anchored: boolean;
+  target_ms: number;
+  window: { early_ms: number; late_ms: number };
+  landing: { mode: LandingMode; at_ms: number | null; track_uri: string | null };
+  locked: boolean;
+  paused_since_ms: number | null;
+  wind_down_from_ms: number | null;
+}
+
+export interface Snapshot {
+  seq: number;
+  now_ms: number;
+  rate: number;
+  playback: Playback | null;
+  upcoming: Track[];
+  devices: Device[];
+  session: SessionView | null;
+  notice: { code: string; message: string } | null;
+}
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  image_url?: string | null;
+}
+
+export interface Status {
+  connection: "disconnected" | "connecting" | "connected";
+  demo: boolean;
+  user: UserProfile | null;
+  client_id: string | null;
+  redirect_uri: string;
+  auth_url: string | null;
+  auth_error: string | null;
+  settings: Settings;
+  version: string;
+  platform: string;
+}
+
+export interface PlaylistSummary {
+  id: string;
+  uri: string;
+  name: string;
+  description?: string | null;
+  owner_name?: string | null;
+  owner_id?: string | null;
+  image_url?: string | null;
+  total?: number | null;
+  readable: boolean;
+}
+
+export interface AlbumSummary {
+  id: string;
+  uri: string;
+  name: string;
+  artists: ArtistRef[];
+  image_url?: string | null;
+  year?: string | null;
+  total?: number | null;
+}
+
+export interface ArtistSummary {
+  id: string;
+  uri: string;
+  name: string;
+  image_url?: string | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  next?: string | null;
+}
+
+export interface SearchResults {
+  tracks: Track[];
+  artists: ArtistSummary[];
+  albums: AlbumSummary[];
+  playlists: PlaylistSummary[];
+}
+
+export interface PreviewBlock {
+  kind: PhaseKind;
+  split_name: string;
+  entry: number;
+  start_ms: number;
+  end_ms: number;
+  nominal_ms: number;
+}
+
+export interface Preview {
+  blocks: PreviewBlock[];
+  start_ms: number;
+  end_ms: number;
+  nominal_ms: number;
+  scale: number;
+  fits: boolean;
+}
+
+export type AppEvent =
+  | { type: "status"; status: Status }
+  | { type: "snapshot"; snapshot: Snapshot }
+  | { type: "bell" }
+  | { type: "toast"; level: string; message: string }
+  | { type: "phase_changed"; kind: PhaseKind; split_name: string; source_name: string; index: number }
+  | { type: "session_done" };
+
+export type Route =
+  | { name: "home" }
+  | { name: "library" }
+  | { name: "search" }
+  | { name: "liked" }
+  | { name: "playlist"; id: string }
+  | { name: "album"; id: string }
+  | { name: "artist"; id: string }
+  | { name: "editor" }
+  | { name: "settings" };

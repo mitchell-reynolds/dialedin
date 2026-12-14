@@ -1437,7 +1437,7 @@ impl Engine {
             notice: self.notice.clone(),
         };
         let now = self.clock.now_ms();
-        if self.last_core.as_ref() == Some(&core) && now - self.last_publish_ms < 10_000 {
+        if self.last_core.as_ref() == Some(&core) && ((now - self.last_publish_ms) as f64) < 10_000.0 * self.clock.rate() {
             return;
         }
         self.seq += 1;

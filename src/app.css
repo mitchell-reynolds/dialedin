@@ -1,0 +1,313 @@
+/*
+  Split's look, in one place.
+
+  Two zones share the window. The app's own chrome (session, stacks, splits)
+  uses warm near-blacks with bone text. The Spotify zone (library, search,
+  player) sits on Spotify's own canvas color so it reads as their territory.
+  Selection is always the same: a gray fill with a thin bone outline.
+
+  The one loud thing is the numerals: block lengths and the countdown are set
+  in a Didone face, the way time signatures are engraved in sheet music.
+*/
+
+:root {
+  /* App chrome */
+  --ink: #141413;
+  --panel: #1b1a19;
+  --raise: #252423;
+  --select: #30302e;
+  --line: rgba(222, 220, 209, 0.1);
+  --line-strong: rgba(222, 220, 209, 0.24);
+  --bone: #faf9f5;
+  --text: #e4e2d8;
+  --ash: #9c9a92;
+  --dim: #6d6b65;
+  /* The two sides of a split */
+  --focus: #faf9f5;
+  --rest: #9db4c0;
+  --danger: #e0786c;
+  /* Spotify zone */
+  --sp-base: #121212;
+  --sp-elev: #181818;
+  --sp-ctrl: #1f1f1f;
+  --sp-hi: #282828;
+  --sp-text: #ffffff;
+  --sp-sub: #b3b3b3;
+
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Bodoni Moda Variable", "Bodoni 72", Didot, "Bodoni MT", serif;
+  --sidebar-w: 236px;
+  --player-h: 76px;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--text);
+  font: 13px/1.45 var(--ui);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  overflow: hidden;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: default;
+}
+
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--bone);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: rgba(250, 249, 245, 0.22);
+}
+
+/* Scrollbars stay out of the way */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(222, 220, 209, 0.18) transparent;
+}
+
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+/* The one selection treatment used everywhere */
+.on,
+[aria-selected="true"],
+[aria-pressed="true"],
+[aria-current="page"] {
+  background: var(--select);
+  outline: 1px solid rgba(250, 249, 245, 0.7);
+  outline-offset: -1px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--raise);
+  color: var(--bone);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+}
+
+.btn.primary {
+  background: var(--bone);
+  border-color: var(--bone);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: #fff;
+  color: var(--ink);
+}
+
+.btn.quiet {
+  border-color: transparent;
+  color: var(--ash);
+}
+
+.btn.danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.btn.big {
+  height: 40px;
+  padding: 0 22px;
+  font-size: 14px;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--ash);
+  flex: none;
+}
+
+.icon-btn:hover:not(:disabled) {
+  color: var(--bone);
+  background: rgba(250, 249, 245, 0.07);
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+}
+
+.field {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--ink);
+  color: var(--bone);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.field:focus {
+  border-color: rgba(250, 249, 245, 0.75);
+}
+
+.field::placeholder {
+  color: var(--dim);
+}
+
+.muted {
+  color: var(--ash);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Page scaffolding shared by the app-zone views */
+.page {
+  height: 100%;
+  overflow-y: auto;
+  padding: 44px 48px 56px;
+}
+
+.page-title {
+  font: 500 26px/1.15 var(--ui);
+  letter-spacing: -0.01em;
+  color: var(--bone);
+}
+
+.lede {
+  color: var(--ash);
+  max-width: 62ch;
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* Spotify zone scaffolding */
+.sp {
+  background: var(--sp-base);
+  color: var(--sp-text);
+  height: 100%;
+  overflow-y: auto;
+}
+
+.sp .muted {
+  color: var(--sp-sub);
+}
+
+.sp-pad {
+  padding: 28px 32px 48px;
+}
+
+.sp-title {
+  font: 700 28px/1.15 var(--ui);
+  letter-spacing: -0.02em;
+}
+
+.sp-section {
+  font: 700 17px/1.2 var(--ui);
+  margin: 30px 0 12px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--sp-ctrl);
+  color: var(--sp-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pill:hover:not(:disabled) {
+  background: var(--sp-hi);
+}
+
+.pill.light {
+  background: #fff;
+  color: #000;
+}
+
+.pill.light:hover:not(:disabled) {
+  background: #f0f0f0;
+}
+
+.pill:disabled {
+  opacity: 0.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
