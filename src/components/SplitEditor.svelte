@@ -116,7 +116,7 @@
         </div>
         <p class="hint small">
           {side.order === "shuffle"
-            ? "Split may choose the last song so the block ends on time."
+            ? "DialedIn may choose the last song so the block ends on time."
             : "Never reordered. Picks up where it stopped last time, and a long last song fades out."}
         </p>
       </section>

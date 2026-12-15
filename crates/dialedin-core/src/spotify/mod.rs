@@ -1,4 +1,4 @@
-//! The slice of the Spotify Web API that Split needs, as a trait.
+//! The slice of the Spotify Web API that DialedIn needs, as a trait.
 //!
 //! Two implementations exist: `http::HttpSpotify` talks to the real API, and
 //! `sim::Sim` is an in-process simulated Spotify used by the tests and by demo

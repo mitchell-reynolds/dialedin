@@ -1,8 +1,8 @@
-# Split
+# DialedIn
 
-**Two playlists. One timer.** Split is a Pomodoro timer for macOS that runs on your Spotify playlists: one soundtrack for focus, another for rest. When the music changes, the block changed. No alarms between blocks.
+**Two playlists. One timer.** DialedIn is a Pomodoro timer for macOS that runs on your Spotify playlists: one soundtrack for focus, another for rest. When the music changes, the block changed. No alarms between blocks.
 
-![Split during a focus block](docs/screenshots/focus.png)
+![DialedIn during a focus block](docs/screenshots/focus.png)
 
 ## What it does
 
@@ -33,14 +33,14 @@ Each block has a target end `T` & a window around it:
 
 So a 45 minute block ends between 42:45 & 49:30, & a 25 minute block between 23:45 & 27:30.
 
-Split lets Spotify play the playlist natively & only decides where to land:
+DialedIn lets Spotify play the playlist natively & only decides where to land:
 
 1. If the current song ends inside the window, the block ends with it.
 2. If the next song would end inside the window, nothing needs to happen yet.
-3. If the next song would overshoot, Split queues a "landing song" from the same playlist whose length puts a boundary inside the window (shuffle mode only; "in order" is never reordered).
+3. If the next song would overshoot, DialedIn queues a "landing song" from the same playlist whose length puts a boundary inside the window (shuffle mode only; "in order" is never reordered).
 4. If nothing fits, eg a 12 minute ambient piece, the block fades out for 5 seconds & cuts at `T`.
 
-Running over is cheap & ending early costs double, so "one more song" usually wins. The decision is re-made every time something changes, which is why skipping never breaks it. The logic is a pure function with its own tests: [`landing.rs`](crates/split-core/src/landing.rs).
+Running over is cheap & ending early costs double, so "one more song" usually wins. The decision is re-made every time something changes, which is why skipping never breaks it. The logic is a pure function with its own tests: [`landing.rs`](crates/dialedin-core/src/landing.rs).
 
 ## Vocabulary
 
@@ -72,47 +72,53 @@ The split editor offers these starting points. All of them are editable.
 
 ## Install
 
+### Download
+
+Release builds are made by GitHub Actions when a version tag is pushed. If the [Releases page](https://github.com/mitchell-reynolds/dialedin/releases) has a `.dmg`, open it & drag DialedIn to Applications.
+
+The build is not notarized by Apple yet, so macOS blocks the first launch. Open System Settings, go to Privacy & Security, scroll down, & choose **Open Anyway**. If macOS says the app is damaged instead, run `xattr -cr /Applications/DialedIn.app` in Terminal once.
+
 ### Build from source
 
 You need [Rust](https://rustup.rs) 1.92 or later (`rustup update`), Node 20.19 or later, & the Xcode command line tools (`xcode-select --install`).
 
 ```sh
-git clone https://github.com/mitchell-reynolds/split.git
-cd split
+git clone https://github.com/mitchell-reynolds/dialedin.git
+cd dialedin
 npm install
 npm run tauri build
-open target/release/bundle/macos/Split.app
+open target/release/bundle/macos/DialedIn.app
 ```
 
-The first build takes a few minutes. Drag `Split.app` to Applications if you want to keep it.
+The first build takes a few minutes. Drag `DialedIn.app` to Applications if you want to keep it.
 
 ### Try it without an account
 
-On the connect screen, choose **Try it without an account**. Split then runs against a simulated Spotify at 30x speed with no sound, which is enough to click through everything. From a terminal: `SPLIT_DEMO=30 npm run tauri dev`.
+On the connect screen, choose **Try it without an account**. DialedIn then runs against a simulated Spotify at 30x speed with no sound, which is enough to click through everything. From a terminal: `DIALEDIN_DEMO=30 npm run tauri dev`.
 
 ## Connect Spotify
 
-Spotify requires every personal app to bring its own key, so Split cannot ship with one.
+Spotify caps a personal app's key at five people, so DialedIn cannot ship with one that works for everybody. Each person brings their own; it is free.
 
 1. Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard) & create an app. Any name & description work. Tick **Web API**.
 2. Add this Redirect URI exactly: `http://127.0.0.1:8888/callback`
-3. Copy the app's **Client ID** into Split & press **Connect to Spotify**. Your browser opens, Spotify asks for permission, & Split picks up from there.
+3. Copy the app's **Client ID** into DialedIn & press **Connect to Spotify**. Your browser opens, Spotify asks for permission, & DialedIn picks up from there.
 
-Sign-in uses OAuth with PKCE. There is no client secret, Split never sees your password, & the tokens Spotify issues stay on your Mac. More detail & troubleshooting: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
+Sign-in uses OAuth with PKCE. There is no client secret, DialedIn never sees your password, & the tokens Spotify issues stay on your Mac. More detail & troubleshooting: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 
 ## How it is built
 
 ```text
-┌────────────────────── Split.app (Tauri) ──────────────────────┐
-│  UI: Svelte + TypeScript                                       │
-│        │ one command (`rpc`), one event stream                 │
-│  src-tauri: window, menu bar, bell              ~300 lines     │
-│        │                                                       │
-│  split-core (Rust, no UI dependencies)                         │
-│    engine    one async task that runs the session              │
-│    landing   where a block ends (pure)                         │
-│    schedule  stack -> timeline, optional finish time (pure)    │
-│    spotify   API trait · HTTP client · PKCE · simulator        │
+┌──────────────────── DialedIn.app (Tauri) ─────────────────────┐
+│  UI: Svelte + TypeScript                                      │
+│        │ one command (`rpc`), one event stream                │
+│  src-tauri: window, menu bar, bell              ~250 lines    │
+│        │                                                      │
+│  dialedin-core (Rust, no UI dependencies)                     │
+│    engine    one async task that runs the session             │
+│    landing   where a block ends (pure)                        │
+│    schedule  stack -> timeline, optional finish time (pure)   │
+│    spotify   API trait, HTTP client, PKCE, simulator          │
 └────────────────────────────┬──────────────────────────────────┘
                              │ Spotify Web API (HTTPS)
                      Spotify Connect device
@@ -121,12 +127,12 @@ Sign-in uses OAuth with PKCE. There is no client secret, Split never sees your p
 
 A few decisions worth knowing about:
 
-- **Split controls Spotify, it does not replace it.** It uses only the official Web API & Spotify Connect. The Web Playback SDK needs DRM support that macOS webviews do not have, & unofficial clients (librespot) sit outside Spotify's terms. The Spotify app plays the audio; Split can launch it hidden.
-- **Spotify drives, Split lands.** Each block plays its playlist as a normal Spotify context, so shuffle, repeat, & skipping work from any device or media key. The engine polls gently (every 5 s, plus once right after each predicted song end) & intervenes only at the end of a block.
+- **DialedIn controls Spotify, it does not replace it.** It uses only the official Web API & Spotify Connect. The Web Playback SDK needs DRM support that macOS webviews do not have, & unofficial clients (librespot) sit outside Spotify's terms. The Spotify app plays the audio; DialedIn can launch it hidden.
+- **Spotify drives, DialedIn lands.** Each block plays its playlist as a normal Spotify context, so shuffle, repeat, & skipping work from any device or media key. The engine polls gently (every 5 s, plus once right after each predicted song end) & intervenes only at the end of a block.
 - **Everything is testable without Spotify.** The engine talks to a trait. A simulated Spotify implements it, with a play queue, shuffle, devices, & a clock that tests can fast-forward. Whole multi-hour stacks run in milliseconds in `cargo test`.
 - **The shell is thin.** The UI calls one command & listens to one event stream. The same core runs behind a small HTTP server so the interface can be developed & checked in a browser.
 
-The longer write-up, including what changed in Spotify's API in 2026 & how Split works around it, is in [docs/DESIGN.md](docs/DESIGN.md).
+The longer write-up, including what changed in Spotify's API in 2026 & how DialedIn works around it, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Development
 
@@ -140,19 +146,19 @@ npm run tauri dev
 npm run build && npm run demo        # then open http://127.0.0.1:4747
 
 # Tests
-cargo test -p split-core             # engine, landing, schedule, auth, API mapping
+cargo test -p dialedin-core             # engine, landing, schedule, auth, API mapping
 npm run check                        # Svelte & TypeScript
-npm run build && cargo build -p split-devserver && npm run e2e
+npm run build && cargo build -p dialedin-devserver && npm run e2e
 ```
 
 `npm run e2e` drives the real UI in Chrome through a whole session (create a split, build a stack, skip songs, try to break the focus lock, swap rest music, run to the bell) & saves screenshots to `e2e/out`.
 
 ## Limits
 
-- Spotify shares a playlist's song list only when you own the playlist. Followed playlists still play & still work for focus or rest; Split just cannot list their songs.
+- Spotify shares a playlist's song list only when you own the playlist. Followed playlists still play & still work for focus or rest; DialedIn just cannot list their songs.
 - Volume fades need a device that accepts volume commands. The Spotify desktop app does; some phones & speakers do not, & then blocks end without a fade.
 - A Spotify app in development mode allows five users. To share your build with friends, add them under User Management in the dashboard, or have them create their own Client ID.
-- Spotify's queue cannot be edited by apps, only appended to. Split works with that: it queues at most one landing song per block, as late as it can.
+- Spotify's queue cannot be edited by apps, only appended to. DialedIn works with that: it queues at most one landing song per block, as late as it can.
 
 ## Roadmap
 
@@ -163,4 +169,4 @@ npm run build && cargo build -p split-devserver && npm run e2e
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Split is not affiliated with Spotify.
+MIT. See [LICENSE](LICENSE). DialedIn is not affiliated with Spotify.

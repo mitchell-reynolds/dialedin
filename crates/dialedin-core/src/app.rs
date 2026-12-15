@@ -96,7 +96,7 @@ impl From<EngineError> for RpcError {
             EngineError::Spotify(s) => s.into(),
             EngineError::Locked(m) => RpcError::new("locked", m),
             EngineError::Invalid(m) => RpcError::new("invalid", m),
-            EngineError::Gone => RpcError::new("not_connected", "Split is not connected to Spotify."),
+            EngineError::Gone => RpcError::new("not_connected", "DialedIn is not connected to Spotify."),
         }
     }
 }
@@ -144,7 +144,7 @@ impl App {
         let store = Store::load(&opts.data_dir);
         let (events, _) = broadcast::channel(256);
         let http = reqwest::Client::builder()
-            .user_agent(concat!("Split/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("DialedIn/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_default();
@@ -364,7 +364,7 @@ impl App {
                 ];
                 let url: String = arg(&p, "url")?;
                 if !ALLOWED.iter().any(|a| url.starts_with(a)) {
-                    return Err(RpcError::invalid("That link cannot be opened from Split."));
+                    return Err(RpcError::invalid("That link cannot be opened from DialedIn."));
                 }
                 (self.0.opts.open_url)(&url);
                 ok(())
@@ -659,7 +659,7 @@ mod tests {
     use super::*;
 
     fn app() -> (App, PathBuf) {
-        let dir = std::env::temp_dir().join(crate::util::new_id("split-app"));
+        let dir = std::env::temp_dir().join(crate::util::new_id("dialedin-app"));
         let app = App::new(AppOptions {
             data_dir: dir.clone(),
             open_url: Arc::new(|_| {}),

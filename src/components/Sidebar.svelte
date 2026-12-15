@@ -20,9 +20,9 @@
 
 <aside>
   <div class="drag" data-tauri-drag-region></div>
-  <button class="brand" onclick={() => go({ name: "home" })} aria-label="Split home">
+  <button class="brand" onclick={() => go({ name: "home" })} aria-label="DialedIn home">
     <Mark size={24} />
-    <span>Split</span>
+    <span>DialedIn</span>
   </button>
 
   <nav>

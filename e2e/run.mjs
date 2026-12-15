@@ -1,6 +1,6 @@
 // End-to-end check of the real UI against the real engine.
 //
-// Starts split-devserver (simulated Spotify, sped up), drives the interface in
+// Starts dialedin-devserver (simulated Spotify, sped up), drives the interface in
 // Chrome the way a person would, asserts on what the engine reports, and saves
 // screenshots to e2e/out. Run with `npm run build && npm run e2e`.
 
@@ -10,16 +10,16 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PORT = Number(process.env.SPLIT_E2E_PORT ?? 4748);
-const RATE = Number(process.env.SPLIT_E2E_RATE ?? 60);
-const SCALE = Number(process.env.SPLIT_E2E_SCALE ?? 1);
+const PORT = Number(process.env.DIALEDIN_E2E_PORT ?? 4748);
+const RATE = Number(process.env.DIALEDIN_E2E_RATE ?? 60);
+const SCALE = Number(process.env.DIALEDIN_E2E_SCALE ?? 1);
 const OUT = "e2e/out";
 const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 mkdirSync(OUT, { recursive: true });
-const dataDir = join(tmpdir(), `split-e2e-${Date.now()}`);
-const server = spawn("target/debug/split-devserver", ["--port", String(PORT), "--static", "dist", "--data-dir", dataDir], {
+const dataDir = join(tmpdir(), `dialedin-e2e-${Date.now()}`);
+const server = spawn("target/debug/dialedin-devserver", ["--port", String(PORT), "--static", "dist", "--data-dir", dataDir], {
   stdio: ["ignore", "inherit", "inherit"],
 });
 
@@ -78,7 +78,7 @@ try {
 
   console.log("demo mode and the tutorial");
   await rpc("demo.start", { rate: RATE });
-  await page.getByRole("dialog", { name: "How Split works" }).waitFor();
+  await page.getByRole("dialog", { name: "How DialedIn works" }).waitFor();
   await shot("02-how-it-works");
   await page.getByRole("button", { name: "Got it" }).click();
   await page.getByRole("heading", { name: "Start with a split" }).waitFor();

@@ -1,4 +1,4 @@
-// Shapes shared with the Rust core (crates/split-core). Field names match the
+// Shapes shared with the Rust core (crates/dialedin-core). Field names match the
 // JSON the core produces, so nothing is renamed on the way in or out.
 
 export type SourceKind = "playlist" | "album" | "artist" | "liked";

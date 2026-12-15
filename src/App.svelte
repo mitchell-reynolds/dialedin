@@ -39,7 +39,7 @@
   <div class="boot"></div>
 {:else if app.offline}
   <div class="boot">
-    <p>Split's engine did not start. Quit and open Split again.</p>
+    <p>DialedIn's engine did not start. Quit and open DialedIn again.</p>
   </div>
 {:else if !connected}
   <Connect />

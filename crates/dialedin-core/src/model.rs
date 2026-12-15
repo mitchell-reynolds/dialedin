@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Pseudo URI for the user's Liked Songs, which have no public context URI.
-pub const LIKED_URI: &str = "split:liked";
+pub const LIKED_URI: &str = "dialedin:liked";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]

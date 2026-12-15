@@ -1,6 +1,6 @@
 [package]
-name = "split-devserver"
-description = "Runs the Split engine behind HTTP so the UI can be developed and tested in a browser"
+name = "dialedin-devserver"
+description = "Runs the DialedIn engine behind HTTP so the UI can be developed and tested in a browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-split-core = { path = "../split-core" }
+dialedin-core = { path = "../dialedin-core" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

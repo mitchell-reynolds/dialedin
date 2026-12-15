@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthesize Split's end-of-stack bell.
+"""Synthesize DialedIn's end-of-stack bell.
 
 A single soft strike, closer to a small singing bowl than an alarm: a few
 inharmonic partials with slow exponential decay and a gentle beat on the

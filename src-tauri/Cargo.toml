@@ -1,5 +1,5 @@
 [package]
-name = "split"
+name = "dialedin"
 description = "Pomodoro timer for macOS that runs on your Spotify playlists"
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-split-core = { path = "../crates/split-core" }
+dialedin-core = { path = "../crates/dialedin-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde.workspace = true
 serde_json.workspace = true

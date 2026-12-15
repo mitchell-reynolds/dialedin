@@ -1,4 +1,4 @@
-//! A tiny HTTP bridge around the Split core.
+//! A tiny HTTP bridge around the DialedIn core.
 //!
 //! The desktop app talks to the core through Tauri IPC. This binary exposes the
 //! same two things over HTTP instead (`POST /rpc` and a server-sent event
@@ -6,7 +6,7 @@
 //! how the UI is developed and how the end-to-end checks drive it.
 //!
 //! ```text
-//! split-devserver --demo 30 --static dist --port 4747
+//! dialedin-devserver --demo 30 --static dist --port 4747
 //! ```
 //!
 //! `--demo N` starts against the simulated Spotify at N times real speed.
@@ -15,10 +15,10 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use dialedin_core::app::{App, AppOptions, launch_spotify_app, open_in_browser};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use split_core::app::{App, AppOptions, launch_spotify_app, open_in_browser};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let port: u16 = flag(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(4747);
     let data_dir =
-        flag(&args, "--data-dir").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("split-devserver"));
+        flag(&args, "--data-dir").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("dialedin-devserver"));
 
     let app = App::new(AppOptions {
         data_dir,
@@ -85,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         router = router.fallback_service(tower_http::services::ServeDir::new(dir));
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    tracing::info!("Split dev server on http://127.0.0.1:{port}");
+    tracing::info!("DialedIn dev server on http://127.0.0.1:{port}");
     axum::serve(listener, router.with_state(app)).await?;
     Ok(())
 }

@@ -41,12 +41,12 @@
       <button class="btn" onclick={() => call("auth.logout")}>{st.demo ? "Leave the demo" : "Disconnect"}</button>
     </div>
     <div class="line">
-      <span><b>Playback device</b><small>Split plays through Spotify. If nothing is listed in the device menu, open Spotify on this Mac.</small></span>
+      <span><b>Playback device</b><small>DialedIn plays through Spotify. If nothing is listed in the device menu, open Spotify on this Mac.</small></span>
       <button class="btn" onclick={() => call("spotify.launch")}>Open Spotify</button>
     </div>
   </section>
 
-  <p class="about">Split {st.version}. Not affiliated with Spotify.</p>
+  <p class="about">DialedIn {st.version}. Not affiliated with Spotify.</p>
 </div>
 
 <style>

@@ -4,7 +4,7 @@
 //! (by polling, and by predicting when the current song ends), runs the active
 //! session, and publishes snapshots for the UI.
 //!
-//! Design in one line: **Spotify drives, Split lands.** A block plays its
+//! Design in one line: **Spotify drives, DialedIn lands.** A block plays its
 //! playlist as a normal Spotify context, so shuffle, repeat and skipping behave
 //! exactly as people expect, from any device or media key. The engine only
 //! decides where each block ends (see `landing`) and switches context there.

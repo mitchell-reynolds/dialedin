@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Split's mark: a half note whose head is a timer ring. The long arc is the
+  // DialedIn's mark: a half note whose head is a timer ring. The long arc is the
   // focus share of the hour, the short arc the rest. Same geometry as the app icon.
   let { size = 22 }: { size?: number } = $props();
 </script>

@@ -1,6 +1,6 @@
 //! How a block ends.
 //!
-//! Split never chops a song at an arbitrary second just because a timer fired.
+//! DialedIn never chops a song at an arbitrary second just because a timer fired.
 //! Each block has a target end `T` and a tolerance window around it:
 //!
 //! ```text

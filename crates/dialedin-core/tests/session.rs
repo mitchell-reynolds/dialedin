@@ -3,12 +3,14 @@
 //! These tests run whole stacks in virtual time: hours of "music" finish in
 //! milliseconds, and every boundary is checked against the tolerance window.
 
-use split_core::clock::Clock;
-use split_core::engine::{self, Command, EngineError, EngineEvent, EngineHandle, LandingMode, SessionStatus, Snapshot};
-use split_core::landing::Tolerance;
-use split_core::model::*;
-use split_core::spotify::sim::Sim;
-use split_core::spotify::{RepeatMode, SpotifyApi};
+use dialedin_core::clock::Clock;
+use dialedin_core::engine::{
+    self, Command, EngineError, EngineEvent, EngineHandle, LandingMode, SessionStatus, Snapshot,
+};
+use dialedin_core::landing::Tolerance;
+use dialedin_core::model::*;
+use dialedin_core::spotify::sim::Sim;
+use dialedin_core::spotify::{RepeatMode, SpotifyApi};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -436,7 +438,7 @@ async fn starting_without_a_device_is_a_clear_error() {
         finish_at_ms: None,
     };
     let err = r.h.send(Command::Start(plan)).await.unwrap_err();
-    assert_eq!(err, EngineError::Spotify(split_core::spotify::SpotifyError::NoDevice));
+    assert_eq!(err, EngineError::Spotify(dialedin_core::spotify::SpotifyError::NoDevice));
     assert!(r.snap().core.session.is_none());
 }
 

@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
 // In the desktop app the UI talks to Rust over Tauri IPC. In a plain browser
-// it talks to `split-devserver` instead, proxied here during development.
+// it talks to `dialedin-devserver` instead, proxied here during development.
 const devserver = "http://127.0.0.1:4747";
 
 export default defineConfig({

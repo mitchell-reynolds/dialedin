@@ -231,7 +231,7 @@ export const sourceOf = {
     total: null,
   }),
   liked: (total?: number | null): Source => ({
-    uri: "split:liked",
+    uri: "dialedin:liked",
     kind: "liked",
     name: "Liked Songs",
     image_url: null,

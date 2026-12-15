@@ -1,4 +1,4 @@
-//! Split core: a focus timer that runs on Spotify playlists.
+//! DialedIn core: a focus timer that runs on Spotify playlists.
 //!
 //! - `model`: splits, stacks, settings.
 //! - `landing`: where a block ends (pure, heavily tested).

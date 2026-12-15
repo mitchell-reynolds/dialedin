@@ -1,5 +1,5 @@
 // One command channel and one event stream, over whichever transport exists:
-// Tauri IPC inside the desktop app, plain HTTP against split-devserver in a
+// Tauri IPC inside the desktop app, plain HTTP against dialedin-devserver in a
 // browser. The rest of the UI never knows which one it is on.
 
 import type { AppEvent } from "./types";
@@ -40,7 +40,7 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
       body: JSON.stringify({ method, params }),
     });
   } catch {
-    throw new RpcError("network", "Split's engine is not reachable.");
+    throw new RpcError("network", "DialedIn's engine is not reachable.");
   }
   const body = await res.json();
   if (!body.ok) throw toError(body.error);
@@ -51,7 +51,7 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
 export async function listen(handler: (e: AppEvent) => void): Promise<() => void> {
   if (isTauri) {
     const { listen } = await import("@tauri-apps/api/event");
-    return listen<AppEvent>("split-event", (ev) => handler(ev.payload));
+    return listen<AppEvent>("dialedin-event", (ev) => handler(ev.payload));
   }
   const source = new EventSource("/events");
   source.onmessage = (m) => {

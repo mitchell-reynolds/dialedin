@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Split",
+  "productName": "DialedIn",
   "version": "0.1.0",
-  "identifier": "io.github.mitchell-reynolds.split",
+  "identifier": "io.github.mitchell-reynolds.dialedin",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Split",
+        "title": "DialedIn",
         "width": 1180,
         "height": 760,
         "minWidth": 940,

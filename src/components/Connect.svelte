@@ -34,10 +34,10 @@
 <div class="wrap">
   <div class="drag" data-tauri-drag-region></div>
   <div class="intro">
-    <div class="brand"><Mark size={34} /><span>Split</span></div>
+    <div class="brand"><Mark size={34} /><span>DialedIn</span></div>
     <h1>Two playlists.<br />One timer.</h1>
     <p>
-      Focus to one soundtrack, rest to another. Split switches the music when a block ends, on a song boundary, so you
+      Focus to one soundtrack, rest to another. DialedIn switches the music when a block ends, on a song boundary, so you
       never need an alarm to know it is time to stop.
     </p>
     <div class="sample"><Signature focus={45} rest={15} size={64} /><span>45 minutes of focus,<br />15 minutes of rest.</span></div>
@@ -79,7 +79,7 @@
         <button class="btn big quiet" onclick={() => call("demo.start", { rate: 30 })}>Try it without an account</button>
       </div>
       <p class="fine">
-        Sign-in happens on spotify.com. Split never sees your password and stores only the access tokens Spotify issues,
+        Sign-in happens on spotify.com. DialedIn never sees your password and stores only the access tokens Spotify issues,
         on this Mac. The demo uses simulated music at 30x speed and makes no sound.
       </p>
     {/if}

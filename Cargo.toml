@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/split-core", "crates/split-devserver", "src-tauri"]
-default-members = ["crates/split-core", "crates/split-devserver"]
+members = ["crates/dialedin-core", "crates/dialedin-devserver", "src-tauri"]
+default-members = ["crates/dialedin-core", "crates/dialedin-devserver"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["Mitchell Reynolds"]
-repository = "https://github.com/mitchell-reynolds/split"
+repository = "https://github.com/mitchell-reynolds/dialedin"
 rust-version = "1.92"
 
 [workspace.dependencies]

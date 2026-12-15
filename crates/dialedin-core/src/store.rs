@@ -1,4 +1,4 @@
-//! What Split remembers between launches: saved splits, the stack being
+//! What DialedIn remembers between launches: saved splits, the stack being
 //! built, settings, the Spotify Client ID. Plain JSON in the app data folder.
 //! Tokens live in a separate file readable only by the user.
 
@@ -56,7 +56,7 @@ impl Store {
     /// Load from `dir`, starting fresh if nothing (or something unreadable) is there.
     pub fn load(dir: impl Into<PathBuf>) -> Store {
         let dir = dir.into();
-        let data = std::fs::read_to_string(dir.join("split.json"))
+        let data = std::fs::read_to_string(dir.join("dialedin.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
@@ -64,7 +64,7 @@ impl Store {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        write_atomic(&self.dir.join("split.json"), &serde_json::to_vec_pretty(&self.data)?, false)
+        write_atomic(&self.dir.join("dialedin.json"), &serde_json::to_vec_pretty(&self.data)?, false)
     }
 
     pub fn load_tokens(&self) -> Option<Tokens> {
@@ -118,7 +118,7 @@ mod tests {
     use crate::model::{PlayOrder, Side};
 
     fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(crate::util::new_id("split-test"));
+        let d = std::env::temp_dir().join(crate::util::new_id("dialedin-test"));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -139,10 +139,10 @@ mod tests {
         s.save().unwrap();
         assert_eq!(Store::load(&dir).data, s.data);
 
-        std::fs::write(dir.join("split.json"), "{not json").unwrap();
+        std::fs::write(dir.join("dialedin.json"), "{not json").unwrap();
         assert_eq!(Store::load(&dir).data, AppData::default());
         // Unknown and missing fields are fine (older or newer files).
-        std::fs::write(dir.join("split.json"), r#"{"client_id":"x","future_field":1}"#).unwrap();
+        std::fs::write(dir.join("dialedin.json"), r#"{"client_id":"x","future_field":1}"#).unwrap();
         let s = Store::load(&dir);
         assert_eq!(s.data.client_id.as_deref(), Some("x"));
         assert_eq!(s.data.settings.wind_down_secs, 150);

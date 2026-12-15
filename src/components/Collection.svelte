@@ -101,7 +101,7 @@
       {#if unreadable}
         <p class="note">
           Spotify only shares a playlist's song list with apps when you own the playlist. This one still plays, and it
-          works for focus or rest. Split just cannot show its songs here.
+          works for focus or rest. DialedIn just cannot show its songs here.
         </p>
       {/if}
       {#if tracks}

@@ -1,6 +1,6 @@
 # Design notes
 
-Why Split is built the way it is. Written Dec 2026.
+Why DialedIn is built the way it is. Written Dec 2026.
 
 ## The brief
 
@@ -15,7 +15,7 @@ A lightweight Mac app to keep open instead of Spotify: pick one playlist for foc
 | Focus + rest pair | **Split** | A stopwatch split is one timed segment. A split record has one artist per side. & "45/15 split" is how people already say it. |
 | A run of splits | **Stack** | Plain, & free of baggage. Cirillo's book calls four pomodoros a "set", but "set" is overloaded in software & in music. |
 | A stack that is running | **Session** | |
-| The app | **Split** | All of the above. |
+| The app | **DialedIn** | What focus feels like when it works. It is also what you do to a sound, & the timer ring in the icon is a dial. |
 
 A split is displayed like a time signature, focus minutes over rest minutes, in a Didone face, the way time signatures are engraved. The stack timeline is drawn as measures: a barline between splits & a final double barline where the bell rings. The app icon is a half note whose head is a timer ring divided 45 to 15.
 
@@ -25,11 +25,11 @@ Three ways exist to make Spotify play from a third-party Mac app.
 
 | Option | Verdict |
 | --- | --- |
-| **Web API + Spotify Connect** (control a Spotify device) | Chosen. Official, stable, works with every device. Needs the Spotify app running somewhere, which Split can launch hidden. |
+| **Web API + Spotify Connect** (control a Spotify device) | Chosen. Official, stable, works with every device. Needs the Spotify app running somewhere, which DialedIn can launch hidden. |
 | **Web Playback SDK** (the app becomes the player) | Not possible. It needs Encrypted Media Extensions, which macOS webviews (WKWebView) do not provide. Spotify does not support it in Electron either. |
-| **librespot** (unofficial client library) | Rejected. It would make Split a true single app, but it reverse-engineers Spotify's protocol, breaks when Spotify changes things, & sits outside the developer terms. Not something to put a name on. |
+| **librespot** (unofficial client library) | Rejected. It would make DialedIn a true single app, but it reverse-engineers Spotify's protocol, breaks when Spotify changes things, & sits outside the developer terms. Not something to put a name on. |
 
-So Split is a remote control with opinions. The audio path is Spotify's own.
+So DialedIn is a remote control with opinions. The audio path is Spotify's own.
 
 ## What Spotify's API allows in 2026
 
@@ -45,15 +45,15 @@ Spotify narrowed its Web API for development-mode apps in Feb 2026. What matters
 
 The engine is designed around the last point & the second one.
 
-## The engine: Spotify drives, Split lands
+## The engine: Spotify drives, DialedIn lands
 
 The first design that comes to mind is a "DJ" engine: compute the full list of songs for a block so they sum to the target, play that list, & recompute when the person skips. It does not survive contact with the API. A computed list cannot be edited once queued, replacing it restarts the current song, & it needs every playlist's contents, which Spotify no longer shares for followed playlists.
 
-Split inverts it:
+DialedIn inverts it:
 
 1. **Start a block** by playing its playlist as a normal Spotify context (`PUT /me/player/play` with `context_uri`), with shuffle or in-order as chosen. Spotify advances songs natively, so skipping from the app, a media key, headphones, or a phone all just work.
 2. **Mirror** what Spotify is doing: poll `GET /me/player` every 5 s during a session, & once more just after each predicted song end. Read `GET /me/player/queue` when the song changes.
-3. **Decide the landing** with a pure function ([`landing.rs`](../crates/split-core/src/landing.rs)) each time something changes. Inputs: now, the block's target & window, when the current song ends, the next song, & candidate songs seen in the queue. Output: keep going, end with this song, end after the next one, queue this landing song, or cut at the target.
+3. **Decide the landing** with a pure function ([`landing.rs`](../crates/dialedin-core/src/landing.rs)) each time something changes. Inputs: now, the block's target & window, when the current song ends, the next song, & candidate songs seen in the queue. Output: keep going, end with this song, end after the next one, queue this landing song, or cut at the target.
 4. **Switch** by starting the next block's context about 700 ms before the song boundary, so the change falls in the last second of the song.
 
 Because the candidates come from the queue Spotify reports, landing songs work even for playlists whose contents the API will not list.
@@ -66,7 +66,7 @@ A landing song is queued only in the last 60 s of the current song. If the perso
 
 ### Finish times
 
-Without a finish time, each block's target is its start plus its nominal length, & the stack drifts a little long. With one ("finish at 17:00"), every time a block starts the remaining blocks are rescaled to fit the time left ([`schedule.rs`](../crates/split-core/src/schedule.rs)). Drift from one block is spread over the rest instead of accumulating, the last block ends exactly on the anchor, & pauses eat into the remaining blocks rather than moving the end. The scale is clamped to 50% to 150%; beyond that the stack simply stops at the anchor.
+Without a finish time, each block's target is its start plus its nominal length, & the stack drifts a little long. With one ("finish at 17:00"), every time a block starts the remaining blocks are rescaled to fit the time left ([`schedule.rs`](../crates/dialedin-core/src/schedule.rs)). Drift from one block is spread over the rest instead of accumulating, the last block ends exactly on the anchor, & pauses eat into the remaining blocks rather than moving the end. The scale is clamped to 50% to 150%; beyond that the stack simply stops at the anchor.
 
 ### The end
 
@@ -85,7 +85,7 @@ The last block ignores song boundaries. Its end is a time. The volume ramps down
 
 `SpotifyApi` is a trait. `HttpSpotify` implements it over HTTPS; `Sim` implements it in memory with a play context, shuffle, repeat, an append-only queue, devices, volume, & playback that advances with an injected clock. The engine cannot tell them apart.
 
-- `cargo test -p split-core`: 53 tests. The session tests run whole stacks on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, finish times, pauses, the focus lock, outages at a boundary, the fade & bell ordering.
+- `cargo test -p dialedin-core`: 53 tests. The session tests run whole stacks on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, finish times, pauses, the focus lock, outages at a boundary, the fade & bell ordering.
 - The HTTP layer is tested on recorded-shape JSON: the `item` vs `track` rename, null entries, missing fields, error mapping. PKCE is checked against the RFC 7636 test vector.
 - `npm run e2e`: the real UI in Chrome against the real engine & the simulator at 60x to 120x speed, start to bell.
 
@@ -102,16 +102,16 @@ What the simulator cannot prove is Spotify's real-world latency & quirks. Those 
 ## Layout of the code
 
 ```text
-crates/split-core/        engine & everything testable (no UI dependencies)
-  src/landing.rs          where a block ends (pure)
-  src/schedule.rs         stack -> timeline (pure)
-  src/engine.rs           the session task
-  src/spotify/            trait, HTTP client, PKCE, simulator
-  src/app.rs              persistence & the JSON command surface
-  tests/session.rs        whole sessions in virtual time
-crates/split-devserver/   the core behind HTTP, for browsers & e2e
-src-tauri/                macOS shell: window, menu bar, bell
-src/                      Svelte UI
-e2e/run.mjs               end-to-end script
-assets/                   icon source & the bell synthesizer
+crates/dialedin-core/        engine & everything testable (no UI dependencies)
+  src/landing.rs             where a block ends (pure)
+  src/schedule.rs            stack -> timeline (pure)
+  src/engine.rs              the session task
+  src/spotify/               trait, HTTP client, PKCE, simulator
+  src/app.rs                 persistence & the JSON command surface
+  tests/session.rs           whole sessions in virtual time
+crates/dialedin-devserver/   the core behind HTTP, for browsers & e2e
+src-tauri/                   macOS shell: window, menu bar, bell
+src/                         Svelte UI
+e2e/run.mjs                  end-to-end script
+assets/                      icon source & the bell synthesizer
 ```

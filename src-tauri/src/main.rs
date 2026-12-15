@@ -1,6 +1,6 @@
-//! The macOS shell around the Split core.
+//! The macOS shell around the DialedIn core.
 //!
-//! All behavior lives in `split-core`. This file only adapts it to the
+//! All behavior lives in `dialedin-core`. This file only adapts it to the
 //! desktop: one `rpc` command, one event channel, a menu bar item that shows
 //! the time left, a window that hides instead of quitting, and the bell.
 
@@ -9,7 +9,7 @@
 mod bell;
 mod tray;
 
-use split_core::app::{App, AppEvent, AppOptions, RpcError, launch_spotify_app, open_in_browser};
+use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, launch_spotify_app, open_in_browser};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::broadcast::error::RecvError;
@@ -75,13 +75,13 @@ fn main() {
                         AppEvent::Status { status } if status.connection != "connected" => state.set(None),
                         _ => {}
                     }
-                    let _ = handle.emit("split-event", &ev);
+                    let _ = handle.emit("dialedin-event", &ev);
                 }
             });
 
-            // SPLIT_DEMO=30 starts against the simulated Spotify at 30x speed.
+            // DIALEDIN_DEMO=30 starts against the simulated Spotify at 30x speed.
             tauri::async_runtime::spawn(async move {
-                match std::env::var("SPLIT_DEMO").ok().and_then(|r| r.parse::<f64>().ok()) {
+                match std::env::var("DIALEDIN_DEMO").ok().and_then(|r| r.parse::<f64>().ok()) {
                     Some(rate) => core.start_demo(rate).await,
                     None => core.boot().await,
                 }
@@ -91,7 +91,7 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // On macOS the red button hides the window; Split keeps running in
+            // On macOS the red button hides the window; DialedIn keeps running in
             // the menu bar. Cmd+Q quits.
             if let WindowEvent::CloseRequested { api, .. } = event
                 && cfg!(target_os = "macos")
@@ -102,7 +102,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![rpc])
         .build(tauri::generate_context!())
-        .expect("failed to start Split");
+        .expect("failed to start DialedIn");
 
     app.run(|handle, event| {
         // Clicking the dock icon brings the window back.

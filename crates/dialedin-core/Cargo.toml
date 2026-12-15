@@ -1,6 +1,6 @@
 [package]
-name = "split-core"
-description = "Session engine for Split: a focus timer that runs on Spotify playlists"
+name = "dialedin-core"
+description = "Session engine for DialedIn: a focus timer that runs on Spotify playlists"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

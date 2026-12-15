@@ -1,5 +1,5 @@
 {
-  "name": "split",
+  "name": "dialedin",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
-    "demo": "cargo run -p split-devserver -- --demo 30 --static dist",
+    "demo": "cargo run -p dialedin-devserver -- --demo 30 --static dist",
     "e2e": "node e2e/run.mjs"
   },
   "dependencies": {

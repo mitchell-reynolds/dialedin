@@ -11,7 +11,7 @@
     },
     {
       title: "Times are approximate, on purpose",
-      text: `Split lets a song finish instead of cutting it off. A 45 minute block ends between ${dur(w45[0] * 1000)} and ${dur(w45[1] * 1000)}, usually a little over. Skip songs as often as you like; the block still lands in that range.`,
+      text: `DialedIn lets a song finish instead of cutting it off. A 45 minute block ends between ${dur(w45[0] * 1000)} and ${dur(w45[1] * 1000)}, usually a little over. Skip songs as often as you like; the block still lands in that range.`,
     },
     {
       title: "Focus music is locked",
@@ -23,7 +23,7 @@
     },
     {
       title: "Spotify plays the music",
-      text: "Split controls Spotify, it does not replace it. Keep the Spotify app open on this Mac (hidden is fine) or use any other Spotify device. Premium is required.",
+      text: "DialedIn controls Spotify, it does not replace it. Keep the Spotify app open on this Mac (hidden is fine) or use any other Spotify device. Premium is required.",
     },
   ];
 </script>
@@ -31,10 +31,10 @@
 <svelte:window onkeydown={(e) => e.key === "Escape" && closeHelp()} />
 
 <div class="scrim" role="presentation" onclick={closeHelp}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-label="How Split works">
+<div class="sheet" role="dialog" aria-modal="true" aria-label="How DialedIn works">
   <div class="head">
     <Signature focus={45} rest={15} active="focus" size={40} />
-    <h1>How Split works</h1>
+    <h1>How DialedIn works</h1>
   </div>
   <dl>
     {#each points as p}

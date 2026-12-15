@@ -1,16 +1,16 @@
 //! The menu bar item: time left in the current block, plus a small menu.
 
+use dialedin_core::app::App;
+use dialedin_core::engine::{SessionStatus, Snapshot};
+use dialedin_core::model::PhaseKind;
 use serde_json::json;
-use split_core::app::App;
-use split_core::engine::{SessionStatus, Snapshot};
-use split_core::model::PhaseKind;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 
-const TRAY_ID: &str = "split";
+const TRAY_ID: &str = "dialedin";
 
 type Latest = Option<(Arc<Snapshot>, Instant)>;
 
@@ -53,17 +53,17 @@ pub fn title(snap: &Snapshot, since: Duration) -> Option<String> {
 
 pub fn build(app: &AppHandle) -> tauri::Result<TrayState> {
     let state = TrayState::default();
-    let open = MenuItemBuilder::with_id("open", "Open Split").build(app)?;
+    let open = MenuItemBuilder::with_id("open", "Open DialedIn").build(app)?;
     let toggle = MenuItemBuilder::with_id("toggle", "Pause or resume").build(app)?;
     let next = MenuItemBuilder::with_id("next", "Skip song").build(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit Split").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit DialedIn").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open, &toggle, &next]).separator().item(&quit).build()?;
 
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     let menu_state = state.clone();
     TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon)
-        .tooltip("Split")
+        .tooltip("DialedIn")
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => crate::show_main(app),
