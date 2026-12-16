@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthesize DialedIn's end-of-stack bell.
+"""Synthesize dialedin's end-of-schedule bell.
 
 A single soft strike, closer to a small singing bowl than an alarm: a few
 inharmonic partials with slow exponential decay and a gentle beat on the
@@ -12,15 +12,15 @@ import struct
 import wave
 
 RATE = 32000
-SECONDS = 6.0
+SECONDS = 14.0
 F0 = 392.0  # G4
 # (frequency ratio, amplitude, decay time constant in seconds)
 PARTIALS = [
-    (1.000, 1.00, 2.4),
-    (1.0018, 0.55, 2.2),  # slightly detuned twin: a slow shimmer
-    (2.71, 0.34, 1.5),
-    (5.13, 0.13, 0.8),
-    (8.27, 0.04, 0.4),
+    (1.000, 1.00, 4.8),
+    (1.0018, 0.55, 4.4),  # slightly detuned twin: a slow shimmer
+    (2.71, 0.34, 3.0),
+    (5.13, 0.13, 1.6),
+    (8.27, 0.04, 0.8),
 ]
 ATTACK = 0.010
 PEAK = 0.36  # about -9 dBFS

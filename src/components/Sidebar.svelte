@@ -1,61 +1,48 @@
 <script lang="ts">
-  import { addToStack, app, editSplit, go, session } from "../lib/store.svelte";
+  import { addToSchedule, app, editPomo, go, isBrowsing, session } from "../lib/store.svelte";
   import { ratio } from "../lib/time";
-  import type { Route } from "../lib/types";
   import Icon from "./Icon.svelte";
   import Mark from "./Mark.svelte";
 
-  const nav: { route: Route; label: string; icon: string }[] = [
-    { route: { name: "search" }, label: "Search", icon: "search" },
-    { route: { name: "library" }, label: "Library", icon: "library" },
-  ];
-  const browsing = ["library", "liked", "playlist", "album", "artist"];
   const live = $derived(!!session() && session()!.status !== "done");
-
-  function isCurrent(r: Route) {
-    if (r.name === "library") return browsing.includes(app.route.name);
-    return app.route.name === r.name;
-  }
 </script>
 
 <aside>
   <div class="drag" data-tauri-drag-region></div>
-  <button class="brand" onclick={() => go({ name: "home" })} aria-label="DialedIn home">
+  <button class="brand" onclick={() => go({ name: "home" })} aria-label="dialedin home">
     <Mark size={24} />
-    <span>DialedIn</span>
+    <span>dialedin</span>
   </button>
 
   <nav>
     <button class="item" aria-current={app.route.name === "home" ? "page" : undefined} onclick={() => go({ name: "home" })}>
       <Icon name="clock" />
-      <span>{live ? "Session" : "Stack"}</span>
+      <span>Schedule</span>
       {#if live}<i class="live" class:rest={session()!.phases[session()!.current]?.kind === "rest"}></i>{/if}
     </button>
-    {#each nav as n}
-      <button class="item" aria-current={isCurrent(n.route) ? "page" : undefined} onclick={() => go(n.route)}>
-        <Icon name={n.icon} />
-        <span>{n.label}</span>
-      </button>
-    {/each}
+    <button class="item" aria-current={isBrowsing() ? "page" : undefined} onclick={() => go({ name: "spotify" })}>
+      <Icon name="library" />
+      <span>Spotify</span>
+    </button>
   </nav>
 
   <div class="section">
-    <span>Splits</span>
-    <button class="icon-btn" onclick={() => editSplit()} title="New split" aria-label="New split"><Icon name="plus" size={16} /></button>
+    <span>Pomos</span>
+    <button class="icon-btn" onclick={() => editPomo()} title="New pomo" aria-label="New pomo"><Icon name="plus" size={16} /></button>
   </div>
-  <div class="splits">
-    {#each app.splits as s (s.id)}
-      <div class="split" class:on={app.route.name === "editor" && app.editor?.split.id === s.id}>
-        <button class="open" onclick={() => editSplit(s)} title="Edit {s.name}">
-          <span class="ratio">{ratio(s.focus.secs, s.rest.secs)}</span>
+  <div class="pomos">
+    {#each app.pomos as s (s.id)}
+      <div class="pomo" class:on={app.route.name === "editor" && app.editor?.pomo.id === s.id}>
+        <button class="open" onclick={() => editPomo(s)} title="Edit {s.name}">
           <span class="truncate">{s.name}</span>
+          <span class="ratio">{ratio(s.focus.secs, s.rest.secs)}</span>
         </button>
-        <button class="icon-btn add" onclick={() => addToStack(s.id)} title="Add to the stack" aria-label="Add {s.name} to the stack">
+        <button class="icon-btn add" onclick={() => addToSchedule(s.id)} title="Add to the schedule" aria-label="Add {s.name} to the schedule">
           <Icon name="plus" size={15} />
         </button>
       </div>
     {:else}
-      <p class="empty">Saved splits appear here.</p>
+      <p class="empty">Saved pomos appear here.</p>
     {/each}
   </div>
 
@@ -135,7 +122,7 @@
     color: var(--dim);
     font-size: 12px;
   }
-  .splits {
+  .pomos {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -143,35 +130,35 @@
     flex-direction: column;
     gap: 2px;
   }
-  .split {
+  .pomo {
     display: flex;
     align-items: center;
     border-radius: 8px;
     padding-right: 2px;
   }
-  .split:hover {
+  .pomo:hover {
     background: rgba(250, 249, 245, 0.05);
   }
   .open {
     flex: 1;
     min-width: 0;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 56px;
     align-items: baseline;
-    gap: 9px;
+    gap: 6px;
     height: 34px;
-    padding: 0 10px;
-    text-align: left;
+    padding: 0 0 0 10px;
+    text-align: center;
     color: var(--text);
   }
   .ratio {
     font: 700 14px/1 var(--display);
     color: var(--bone);
-    min-width: 38px;
   }
   .add {
     opacity: 0;
   }
-  .split:hover .add,
+  .pomo:hover .add,
   .add:focus-visible {
     opacity: 1;
   }

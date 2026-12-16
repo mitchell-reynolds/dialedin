@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, call, go, playback, progressMs, session, togglePlay } from "../lib/store.svelte";
+  import { app, call, go, playback, progressMs, secsLeft, session, togglePlay } from "../lib/store.svelte";
   import { countdown, dur } from "../lib/time";
   import Cover from "./Cover.svelte";
   import DeviceMenu from "./DeviceMenu.svelte";
@@ -10,7 +10,6 @@
   const pos = $derived(progressMs());
   const s = $derived(session());
   const phase = $derived(s && s.status !== "done" ? s.phases[s.current] : null);
-  const left = $derived(phase && s ? countdown(Math.max(0, (s.phases.length === s.current + 1 ? s.ends_at_ms : s.target_ms) - app.now)) : null);
   const volume = $derived(pb?.device.volume_percent ?? null);
 
   function seek(e: MouseEvent) {
@@ -75,10 +74,10 @@
   </div>
 
   <div class="side">
-    {#if phase && left && app.route.name !== "home"}
-      <button class="chip {phase.kind}" onclick={() => go({ name: "home" })} title="Back to the session">
+    {#if phase && app.route.name !== "home"}
+      <button class="chip {phase.kind}" onclick={() => go({ name: "home" })} title="Back to the schedule">
         <span>{phase.kind === "focus" ? "Focus" : "Rest"}</span>
-        <b class="num">{left[0]}:{left[1]}</b>
+        <b class="num">{countdown(secsLeft())}</b>
       </button>
     {/if}
     <DeviceMenu />

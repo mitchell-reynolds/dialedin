@@ -1,8 +1,7 @@
 //! The menu bar item: time left in the current block, plus a small menu.
 
 use dialedin_core::app::App;
-use dialedin_core::engine::{SessionStatus, Snapshot};
-use dialedin_core::model::PhaseKind;
+use dialedin_core::engine::Snapshot;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,41 +28,24 @@ impl TrayState {
     }
 }
 
-/// "● 32m" in focus, "○ 4m" in rest, nothing when no stack runs.
+/// Whole minutes left, like "24m". Nothing when no schedule runs.
 pub fn title(snap: &Snapshot, since: Duration) -> Option<String> {
-    let s = snap.core.session.as_ref()?;
-    if s.status == SessionStatus::Done {
-        return None;
-    }
-    let phase = s.phases.get(s.current)?;
-    let last = s.current + 1 == s.phases.len();
-    let end = if last { s.ends_at_ms } else { s.target_ms };
-    let now = match s.paused_since_ms {
-        Some(p) if s.status == SessionStatus::Paused => p,
-        _ => snap.now_ms + (since.as_millis() as f64 * snap.rate) as i64,
-    };
-    let left_min = ((end - now).max(0) as f64 / 60_000.0).ceil() as i64;
-    let glyph = match (s.status, phase.kind) {
-        (SessionStatus::Paused, _) => "Ⅱ",
-        (_, PhaseKind::Focus) => "●",
-        (_, PhaseKind::Rest) => "○",
-    };
-    Some(format!("{glyph} {left_min}m"))
+    Some(format!("{}m", snap.secs_left(since)?.max(0) / 60))
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<TrayState> {
     let state = TrayState::default();
-    let open = MenuItemBuilder::with_id("open", "Open DialedIn").build(app)?;
+    let open = MenuItemBuilder::with_id("open", "Open dialedin").build(app)?;
     let toggle = MenuItemBuilder::with_id("toggle", "Pause or resume").build(app)?;
     let next = MenuItemBuilder::with_id("next", "Skip song").build(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit DialedIn").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit dialedin").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open, &toggle, &next]).separator().item(&quit).build()?;
 
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     let menu_state = state.clone();
     TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon)
-        .tooltip("DialedIn")
+        .tooltip("dialedin")
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => crate::show_main(app),

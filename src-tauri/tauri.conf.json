@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DialedIn",
+  "productName": "dialedin",
   "version": "0.1.0",
   "identifier": "io.github.mitchell-reynolds.dialedin",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DialedIn",
+        "title": "dialedin",
         "width": 1180,
         "height": 760,
         "minWidth": 940,

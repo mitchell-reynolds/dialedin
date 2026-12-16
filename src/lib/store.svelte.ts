@@ -2,7 +2,7 @@
 // these functions; nothing else talks to the backend.
 
 import { isTauri, listen, rpc } from "./backend";
-import { nextClockTime, ratio } from "./time";
+import { nextClockTime } from "./time";
 import type {
   AlbumSummary,
   AppEvent,
@@ -12,9 +12,9 @@ import type {
   Route,
   Snapshot,
   Source,
-  Split,
-  StackDraft,
-  StackPlan,
+  Pomo,
+  ScheduleDraft,
+  SchedulePlan,
   Status,
 } from "./types";
 
@@ -24,17 +24,12 @@ export interface Toast {
   message: string;
 }
 
-export interface Picking {
-  side: PhaseKind;
-  target: "editor" | "session";
-  label: string;
-}
+/** Choosing music for a side of the pomo being edited, or for block `index` of the running schedule. */
+export type Picking = { side: PhaseKind } & ({ target: "editor" } | { target: "session"; index: number });
 
 export interface Editor {
-  split: Split;
+  pomo: Pomo;
   isNew: boolean;
-  /** The name follows the music and times until the person types one. */
-  autoName: boolean;
 }
 
 export const app = $state({
@@ -46,23 +41,14 @@ export const app = $state({
   now: Date.now(),
   route: { name: "home" } as Route,
   trail: [] as Route[],
-  splits: [] as Split[],
-  draft: { entries: [], finish_at: null } as StackDraft,
+  pomos: [] as Pomo[],
+  draft: { entries: [] } as ScheduleDraft,
   editor: null as Editor | null,
   picking: null as Picking | null,
   toasts: [] as Toast[],
   help: false,
   starting: false,
 });
-
-/** Work and break lengths with some evidence or tradition behind them. */
-export const PRESETS = [
-  { focus: 25, rest: 5, name: "Classic", note: "The original Pomodoro. Short sprints that make it easy to start." },
-  { focus: 45, rest: 15, name: "Long form", note: "Time to get absorbed, then a real break. The default here." },
-  { focus: 52, rest: 17, name: "DeskTime", note: "The rhythm of the most productive 10% in DeskTime's 2014 data." },
-  { focus: 75, rest: 33, name: "Balanced", note: "DeskTime's 2025 update: longer stretches, much longer breaks." },
-  { focus: 90, rest: 20, name: "Ultradian", note: "One full 90-minute cycle of alertness, then recovery." },
-];
 
 let snapAt = performance.now();
 let toastId = 0;
@@ -99,7 +85,7 @@ function onEvent(e: AppEvent) {
         takeSnapshot(null);
       } else if (was !== "connected") {
         if (!e.status.settings.tutorial_seen) app.help = true;
-        app.route = { name: "home" };
+        goHome();
       }
       break;
     }
@@ -121,8 +107,8 @@ export async function init() {
     await listen(onEvent);
     app.status = await rpc<Status>("app.status");
     takeSnapshot(await rpc<Snapshot | null>("app.snapshot"));
-    app.splits = await rpc<Split[]>("splits.list");
-    app.draft = await rpc<StackDraft>("stack.get");
+    app.pomos = await rpc<Pomo[]>("pomos.list");
+    app.draft = await rpc<ScheduleDraft>("schedule.get");
     if (app.status.connection === "connected" && !app.status.settings.tutorial_seen) app.help = true;
   } catch {
     app.offline = true;
@@ -167,16 +153,32 @@ function sameRoute(a: Route, b: Route) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+const BROWSING: Route["name"][] = ["spotify", "liked", "playlist", "album", "artist"];
+
+export function isBrowsing(): boolean {
+  return BROWSING.includes(app.route.name);
+}
+
+/** The one place the page changes. Leaving the Spotify pages ends picking. */
+function show(route: Route) {
+  app.route = route;
+  if (!isBrowsing()) app.picking = null;
+}
+
 export function go(route: Route) {
   if (sameRoute(route, app.route)) return;
   app.trail.push($state.snapshot(app.route) as Route);
   if (app.trail.length > 40) app.trail.shift();
-  app.route = route;
+  show(route);
 }
 
 export function back() {
-  const prev = app.trail.pop();
-  app.route = prev ?? { name: "home" };
+  show(app.trail.pop() ?? { name: "home" });
+}
+
+export function goHome() {
+  app.trail = [];
+  show({ name: "home" });
 }
 
 // ---- Things derived from the snapshot ----
@@ -187,6 +189,12 @@ export function session() {
 
 export function playback() {
   return app.snap?.playback ?? null;
+}
+
+/** Seconds left in the running block: the one countdown every view shows. Negative while a last song runs over. */
+export function secsLeft(): number {
+  const s = session();
+  return s && s.status !== "done" ? Math.ceil((s.timer_ends_ms - app.now) / 1000) : 0;
 }
 
 /** Song position right now, in millis. */
@@ -251,27 +259,23 @@ export async function togglePlay() {
   await call(pb?.is_playing ? "player.pause" : "player.resume");
 }
 
-// ---- Splits ----
+// ---- Pomos ----
 
-export function blankSplit(focusMin = 45, restMin = 15): Split {
-  return {
+export function editPomo(pomo?: Pomo) {
+  const blank: Pomo = {
     id: "",
     name: "",
-    focus: { secs: focusMin * 60, source: null, order: "shuffle" },
-    rest: { secs: restMin * 60, source: null, order: "shuffle" },
+    description: "",
+    focus: { secs: 45 * 60, source: null, order: "shuffle" },
+    rest: { secs: 15 * 60, source: null, order: "shuffle" },
   };
-}
-
-export function autoName(s: Split): string {
-  const base = s.focus.source?.name ?? "Split";
-  return `${base} ${ratio(s.focus.secs, s.rest.secs)}`;
-}
-
-export function editSplit(split?: Split, preset?: { focus: number; rest: number }) {
-  app.editor = split
-    ? { split: $state.snapshot(split) as Split, isNew: false, autoName: split.name === autoName(split) }
-    : { split: blankSplit(preset?.focus, preset?.rest), isNew: true, autoName: true };
+  app.editor = pomo ? { pomo: $state.snapshot(pomo) as Pomo, isNew: false } : { pomo: blank, isNew: true };
   go({ name: "editor" });
+}
+
+export function closeEditor() {
+  app.editor = null;
+  goHome();
 }
 
 /** The window a block of `secs` may end in: [earliest, latest] in seconds. */
@@ -284,38 +288,47 @@ export function landingWindow(secs: number): [number, number] {
 export async function saveEditor(): Promise<boolean> {
   const ed = app.editor;
   if (!ed) return false;
-  if (ed.autoName || !ed.split.name.trim()) ed.split.name = autoName(ed.split);
-  const saved = await call<Split>("splits.save", { split: $state.snapshot(ed.split) });
+  // A pomo nobody named is called after its focus music.
+  const name = ed.pomo.name.trim() || ed.pomo.focus.source?.name;
+  const pomo = { ...$state.snapshot(ed.pomo), name };
+  const saved = await call<Pomo>("pomos.save", { pomo });
   if (!saved) return false;
-  const i = app.splits.findIndex((s) => s.id === saved.id);
-  if (i >= 0) app.splits[i] = saved;
-  else app.splits.push(saved);
-  if (ed.isNew && app.draft.entries.length === 0) addToStack(saved.id);
-  app.editor = null;
-  app.route = { name: "home" };
-  app.trail = [];
+  const i = app.pomos.findIndex((s) => s.id === saved.id);
+  if (i >= 0) app.pomos[i] = saved;
+  else app.pomos.push(saved);
+  if (ed.isNew && app.draft.entries.length === 0) addToDraft(saved.id);
+  closeEditor();
   toast("info", `Saved "${saved.name}".`);
   return true;
 }
 
-export async function deleteSplit(id: string) {
-  if ((await call("splits.delete", { id })) === undefined) return;
-  app.splits = app.splits.filter((s) => s.id !== id);
-  app.draft.entries = app.draft.entries.filter((e) => e.split_id !== id);
+export async function deletePomo(id: string) {
+  if ((await call("pomos.delete", { id })) === undefined) return;
+  app.pomos = app.pomos.filter((s) => s.id !== id);
+  app.draft.entries = app.draft.entries.filter((e) => e.pomo_id !== id);
 }
 
-// ---- The stack being built ----
+// ---- The schedule being built ----
 
 function persistDraft() {
   clearTimeout(saveDraftTimer);
-  saveDraftTimer = setTimeout(() => void call("stack.set", { stack: $state.snapshot(app.draft) }, true), 300);
+  saveDraftTimer = setTimeout(() => void call("schedule.set", { schedule: $state.snapshot(app.draft) }, true), 300);
 }
 
-export function addToStack(splitId: string) {
+function addToDraft(pomoId: string) {
   const last = app.draft.entries[app.draft.entries.length - 1];
-  if (last && last.split_id === splitId) last.repeat += 1;
-  else app.draft.entries.push({ split_id: splitId, repeat: 1 });
+  if (last && last.pomo_id === pomoId) last.repeat += 1;
+  else app.draft.entries.push({ pomo_id: pomoId, repeat: 1 });
   persistDraft();
+}
+
+/** Add a pomo to the end: of the running schedule if there is one, else of the one being built. */
+export async function addToSchedule(pomoId: string) {
+  if (!session() || session()!.status === "done") return addToDraft(pomoId);
+  const pomo = app.pomos.find((p) => p.id === pomoId);
+  if (!pomo) return;
+  const entries = [{ pomo: $state.snapshot(pomo), repeat: 1 }];
+  if ((await call("session.append", { entries })) !== undefined) toast("info", `Added "${pomo.name}" to the end.`);
 }
 
 export function setRepeat(index: number, repeat: number) {
@@ -332,62 +345,48 @@ export function moveEntry(index: number, by: number) {
   persistDraft();
 }
 
-export function setFinishAt(value: string | null) {
-  app.draft.finish_at = value;
-  persistDraft();
-}
-
-export function clearStack() {
+export function clearSchedule() {
   app.draft.entries = [];
   persistDraft();
 }
 
-/** The draft with real splits filled in, ready to preview or start. */
-export function buildPlan(): StackPlan {
+/** The draft with real pomos filled in, ready to preview or start. `finishAt` is "HH:MM". */
+export function buildPlan(finishAt: string | null = null): SchedulePlan {
   const entries = app.draft.entries
-    .map((e) => ({ split: app.splits.find((s) => s.id === e.split_id), repeat: e.repeat }))
-    .filter((e): e is { split: Split; repeat: number } => !!e.split)
-    .map((e) => ({ split: $state.snapshot(e.split) as Split, repeat: e.repeat }));
-  const finish = app.draft.finish_at ? nextClockTime(app.draft.finish_at, app.now) : null;
-  return { entries, finish_at_ms: finish };
+    .map((e) => ({ pomo: app.pomos.find((s) => s.id === e.pomo_id), repeat: e.repeat }))
+    .filter((e): e is { pomo: Pomo; repeat: number } => !!e.pomo)
+    .map((e) => ({ pomo: $state.snapshot(e.pomo) as Pomo, repeat: e.repeat }));
+  return { entries, finish_at_ms: finishAt ? nextClockTime(finishAt, app.now) : null };
 }
 
-export async function startStack() {
+export async function startSchedule(finishAt: string | null = null) {
   app.starting = true;
-  const ok = await call("session.start", { plan: buildPlan() });
+  const ok = await call("session.start", { plan: buildPlan(finishAt) });
   app.starting = false;
-  if (ok !== undefined) {
-    app.route = { name: "home" };
-    app.trail = [];
-  }
+  if (ok !== undefined) goHome();
 }
 
-// ---- Picking music for a side ----
+// ---- Picking music for a block ----
 
-export function pickFor(side: PhaseKind, target: Picking["target"], label: string) {
-  app.picking = { side, target, label };
-  go({ name: "library" });
+export function pickFor(picking: Picking) {
+  go({ name: "spotify" });
+  app.picking = picking;
 }
 
 export function cancelPick() {
-  const p = app.picking;
-  app.picking = null;
-  app.route = p?.target === "editor" ? { name: "editor" } : { name: "home" };
+  show(app.picking?.target === "editor" ? { name: "editor" } : { name: "home" });
 }
 
 export async function choose(source: Source) {
   const p = app.picking;
   if (!p) return;
-  if (p.target === "editor" && app.editor) {
-    app.editor.split[p.side].source = source;
-    app.picking = null;
-    app.route = { name: "editor" };
-  } else if (p.target === "session") {
-    const ok = await call("session.set_source", { kind: p.side, source });
-    if (ok === undefined) return;
-    app.picking = null;
-    app.route = { name: "home" };
-    toast("info", `${p.side === "focus" ? "Focus" : "Rest"} music is now "${source.name}".`);
+  if (p.target === "editor") {
+    if (app.editor) app.editor.pomo[p.side].source = source;
+    show({ name: "editor" });
+  } else {
+    if ((await call("session.set_source", { index: p.index, source })) === undefined) return;
+    show({ name: "home" });
+    toast("info", `That ${p.side === "focus" ? "Focus" : "Rest"} Block now plays "${source.name}".`);
   }
 }
 
@@ -416,10 +415,10 @@ export function ringBell() {
     out.connect(ctx.destination);
     // A few inharmonic partials with slow decay: closer to a small bowl than a beep.
     const partials: [number, number, number][] = [
-      [440, 1.0, 5.5],
-      [441.2, 0.5, 5.0],
-      [1192, 0.28, 3.2],
-      [2266, 0.12, 1.8],
+      [440, 1.0, 11],
+      [441.2, 0.5, 10],
+      [1192, 0.28, 6.4],
+      [2266, 0.12, 3.6],
     ];
     for (const [freq, amp, decay] of partials) {
       const osc = ctx.createOscillator();
@@ -432,7 +431,7 @@ export function ringBell() {
       osc.start(t0);
       osc.stop(t0 + decay + 0.1);
     }
-    setTimeout(() => void ctx.close(), 7000);
+    setTimeout(() => void ctx.close(), 13000);
   } catch {
     // no audio available
   }

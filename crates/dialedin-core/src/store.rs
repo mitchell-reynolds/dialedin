@@ -1,8 +1,8 @@
-//! What DialedIn remembers between launches: saved splits, the stack being
+//! What dialedin remembers between launches: saved pomos, the schedule being
 //! built, settings, the Spotify Client ID. Plain JSON in the app data folder.
 //! Tokens live in a separate file readable only by the user.
 
-use crate::model::{Settings, Split};
+use crate::model::{Pomo, Settings};
 use crate::spotify::auth::{DEFAULT_PORT, Tokens};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -10,17 +10,16 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct DraftEntry {
-    pub split_id: String,
+    #[serde(alias = "split_id")]
+    pub pomo_id: String,
     pub repeat: u32,
 }
 
-/// The stack as the person left it in the builder.
+/// The schedule as the person left it in the builder.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct StackDraft {
+pub struct ScheduleDraft {
     pub entries: Vec<DraftEntry>,
-    /// "HH:MM" local time, when a finish time is set.
-    pub finish_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -29,8 +28,11 @@ pub struct AppData {
     pub version: u32,
     pub client_id: Option<String>,
     pub redirect_port: u16,
-    pub splits: Vec<Split>,
-    pub stack: StackDraft,
+    /// The aliases are the names these had before 1.0.
+    #[serde(alias = "splits")]
+    pub pomos: Vec<Pomo>,
+    #[serde(alias = "stack")]
+    pub schedule: ScheduleDraft,
     pub settings: Settings,
 }
 
@@ -40,8 +42,8 @@ impl Default for AppData {
             version: 1,
             client_id: None,
             redirect_port: DEFAULT_PORT,
-            splits: Vec::new(),
-            stack: StackDraft::default(),
+            pomos: Vec::new(),
+            schedule: ScheduleDraft::default(),
             settings: Settings::default(),
         }
     }
@@ -129,13 +131,14 @@ mod tests {
         let mut s = Store::load(&dir);
         assert_eq!(s.data, AppData::default());
         s.data.client_id = Some("abc".into());
-        s.data.splits.push(Split {
+        s.data.pomos.push(Pomo {
             id: "s1".into(),
             name: "Metal 45/15".into(),
+            description: String::new(),
             focus: Side { secs: 2700, source: None, order: PlayOrder::Shuffle },
             rest: Side { secs: 900, source: None, order: PlayOrder::InOrder },
         });
-        s.data.stack.entries.push(DraftEntry { split_id: "s1".into(), repeat: 3 });
+        s.data.schedule.entries.push(DraftEntry { pomo_id: "s1".into(), repeat: 3 });
         s.save().unwrap();
         assert_eq!(Store::load(&dir).data, s.data);
 
@@ -146,6 +149,26 @@ mod tests {
         let s = Store::load(&dir);
         assert_eq!(s.data.client_id.as_deref(), Some("x"));
         assert_eq!(s.data.settings.wind_down_secs, 150);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_files_from_before_the_rename() {
+        let dir = tmp();
+        let old = r#"{"version":1,"client_id":"x","redirect_port":8888,
+            "splits":[{"id":"split_1","name":"Metal","focus":{"secs":2700,"source":null,"order":"shuffle"},
+                       "rest":{"secs":900,"source":null,"order":"in_order"}}],
+            "stack":{"entries":[{"split_id":"split_1","repeat":3}],"finish_at":"17:00"},
+            "settings":{"wind_down_secs":60}}"#;
+        std::fs::write(dir.join("dialedin.json"), old).unwrap();
+        let s = Store::load(&dir);
+        assert_eq!(s.data.pomos[0].name, "Metal");
+        assert_eq!(s.data.schedule.entries, vec![DraftEntry { pomo_id: "split_1".into(), repeat: 3 }]);
+        assert_eq!(s.data.settings.wind_down_secs, 60);
+        assert_eq!(s.data.settings.presets.len(), 3);
+        // And what it writes back still loads.
+        s.save().unwrap();
+        assert_eq!(Store::load(&dir).data, s.data);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

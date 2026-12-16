@@ -1,25 +1,25 @@
 <script lang="ts">
   import { app, call, updateSettings } from "../lib/store.svelte";
-  import { span } from "../lib/time";
+  import { dur } from "../lib/time";
 
   const st = $derived(app.status!);
   const set = $derived(st.settings);
 </script>
 
 <div class="page">
-  <h1 class="page-title">Settings</h1>
+  <h1 class="page-title">dialedin</h1>
 
   <section>
-    <h2>The end of a stack</h2>
+    <h2>The end of a schedule</h2>
     <label class="line">
       <span>
         <b>Fade out</b>
-        <small>How long the music takes to fade before the bell. {set.wind_down_secs === 0 ? "Off: the music stops at full volume." : `Now ${span(set.wind_down_secs)}${set.wind_down_secs < 60 ? ` (${set.wind_down_secs} s)` : ""}.`}</small>
+        <small>The music gets quieter in three steps before the bell. {set.wind_down_secs === 0 ? "Off: it stops at full volume." : `Now ${dur(set.wind_down_secs * 1000)}.`}</small>
       </span>
-      <input type="range" min="0" max="300" step="15" value={set.wind_down_secs} onchange={(e) => updateSettings({ wind_down_secs: Number(e.currentTarget.value) })} />
+      <input type="range" min="0" max="300" step="30" aria-label="Fade out, in seconds" value={set.wind_down_secs} onchange={(e) => updateSettings({ wind_down_secs: Number(e.currentTarget.value) })} />
     </label>
     <label class="line">
-      <span><b>Bell</b><small>One soft bell when the stack is over. Blocks inside a stack never ring.</small></span>
+      <span><b>Bell</b><small>One soft bell when the schedule is over. Blocks inside it never ring.</small></span>
       <span class="pair">
         <button class="btn" onclick={() => call("app.test_bell")}>Hear it</button>
         <input type="checkbox" checked={set.bell} onchange={(e) => updateSettings({ bell: e.currentTarget.checked })} />
@@ -41,12 +41,12 @@
       <button class="btn" onclick={() => call("auth.logout")}>{st.demo ? "Leave the demo" : "Disconnect"}</button>
     </div>
     <div class="line">
-      <span><b>Playback device</b><small>DialedIn plays through Spotify. If nothing is listed in the device menu, open Spotify on this Mac.</small></span>
+      <span><b>Playback device</b><small>dialedin plays through Spotify. If nothing is listed in the device menu, open Spotify on this Mac.</small></span>
       <button class="btn" onclick={() => call("spotify.launch")}>Open Spotify</button>
     </div>
   </section>
 
-  <p class="about">DialedIn {st.version}. Not affiliated with Spotify.</p>
+  <p class="about">dialedin {st.version}. Not affiliated with Spotify.</p>
 </div>
 
 <style>

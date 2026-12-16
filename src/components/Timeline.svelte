@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The stack drawn as measures. Focus is solid, rest is open. A thin barline
-  // separates splits and a double barline marks the end, as in sheet music.
+  // The schedule drawn as measures. Focus is solid, rest is open. A thin barline
+  // separates pomos and a double barline marks the end, as in sheet music.
   import type { PhaseKind } from "../lib/types";
 
   interface Block {
@@ -9,15 +9,28 @@
     start_ms: number;
     end_ms: number;
     state?: string;
+    source?: { name: string };
   }
 
   // `plan` draws every block at full strength (a preview, nothing has run yet).
+  // With `onpick`, blocks whose music can still change are buttons.
   let {
     blocks,
     now = null,
     height = 14,
     plan = false,
-  }: { blocks: Block[]; now?: number | null; height?: number; plan?: boolean } = $props();
+    onpick,
+  }: {
+    blocks: Block[];
+    now?: number | null;
+    height?: number;
+    plan?: boolean;
+    onpick?: (index: number) => void;
+  } = $props();
+
+  function canPick(b: Block) {
+    return !!onpick && (b.state === "upcoming" || (b.state === "current" && b.kind === "rest"));
+  }
 
   const start = $derived(blocks.length ? blocks[0].start_ms : 0);
   const end = $derived(blocks.length ? blocks[blocks.length - 1].end_ms : 1);
@@ -25,18 +38,29 @@
   const head = $derived(now == null ? null : Math.max(0, Math.min(1, (now - start) / total)));
 </script>
 
-<div class="timeline" class:plan style:height="{height}px" role="img" aria-label="Stack timeline">
+<div class="timeline" class:plan style:height="{height}px" role={onpick ? "group" : "img"} aria-label="Schedule timeline">
   {#each blocks as b, i (i)}
     {@const w = Math.max(0, b.end_ms - b.start_ms) / total}
     {#if b.kind === "focus" && i > 0}
       <i class="bar" class:group={blocks[i - 1].entry !== b.entry}></i>
     {/if}
-    <span class="block {b.kind}" class:done={b.state === "done"} class:current={b.state === "current"} style:flex-grow={w}>
+    {@const pick = canPick(b)}
+    <svelte:element
+      this={pick ? "button" : "span"}
+      role={pick ? "button" : undefined}
+      class="block {b.kind}"
+      class:pick
+      title={pick ? `${b.source?.name}. Click to change the music.` : b.source?.name}
+      aria-label={pick ? `Change the music of block ${i + 1}, ${b.kind}, ${b.source?.name}` : undefined}
+      onclick={pick ? () => onpick?.(i) : undefined}
+      class:done={b.state === "done"} class:current={b.state === "current"}
+      style:flex-grow={w}
+    >
       {#if b.state === "current" && now != null}
         {@const p = Math.max(0, Math.min(1, (now - b.start_ms) / Math.max(1, b.end_ms - b.start_ms)))}
         <span class="fill" style:width="{p * 100}%"></span>
       {/if}
-    </span>
+    </svelte:element>
   {/each}
   <i class="bar"></i><i class="bar final"></i>
   {#if head != null}
@@ -59,11 +83,15 @@
     position: relative;
     overflow: hidden;
   }
+  .block.pick:hover {
+    outline: 1px solid var(--bone);
+    outline-offset: 2px;
+  }
   .block.focus {
     background: rgba(250, 249, 245, 0.2);
   }
   .block.rest {
-    box-shadow: inset 0 0 0 1px rgba(157, 180, 192, 0.45);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rest) 45%, transparent);
   }
   .block.focus.done,
   .plan .block.focus {

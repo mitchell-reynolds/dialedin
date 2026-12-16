@@ -40,7 +40,7 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
       body: JSON.stringify({ method, params }),
     });
   } catch {
-    throw new RpcError("network", "DialedIn's engine is not reachable.");
+    throw new RpcError("network", "dialedin's engine is not reachable.");
   }
   const body = await res.json();
   if (!body.ok) throw toError(body.error);

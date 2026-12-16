@@ -17,10 +17,10 @@ export function dur(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
 }
 
-/** Countdown split into the minutes and seconds parts, e.g. ["31", "07"]. */
-export function countdown(ms: number): [string, string] {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  return [String(Math.floor(s / 60)), pad(s % 60)];
+/** Seconds as a countdown: 31:07, or +0:12 once the time is up. */
+export function countdown(secs: number): string {
+  const s = Math.abs(secs);
+  return `${secs < 0 ? "+" : ""}${Math.floor(s / 60)}:${pad(s % 60)}`;
 }
 
 /** 45 min, 1 h 30 min, 3 h */
@@ -32,7 +32,7 @@ export function span(secs: number): string {
   return rest === 0 ? `${h} h` : `${h} h ${rest} min`;
 }
 
-/** "45/15" for a split. */
+/** "45/15" for a pomo. */
 export function ratio(focusSecs: number, restSecs: number): string {
   const f = Math.round(focusSecs / 60);
   const r = Math.round(restSecs / 60);

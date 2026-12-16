@@ -1,6 +1,6 @@
 //! Signing in: OAuth 2.0 Authorization Code with PKCE.
 //!
-//! DialedIn is a public client, so there is no client secret anywhere. The flow:
+//! dialedin is a public client, so there is no client secret anywhere. The flow:
 //! 1. Open the system browser at Spotify's authorize page.
 //! 2. Spotify redirects to `http://127.0.0.1:<port>/callback` where a
 //!    one-shot listener inside the app picks up the code.
@@ -229,10 +229,10 @@ async fn serve_one(mut sock: tokio::net::TcpStream, state: &str) -> Option<Resul
     let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
     let outcome = parse_callback(&target, state);
     let (status, title, text) = match &outcome {
-        None => ("404 Not Found", "DialedIn", "Nothing here."),
-        Some(Ok(_)) => ("200 OK", "DialedIn is connected", "You can close this tab and go back to DialedIn."),
+        None => ("404 Not Found", "dialedin", "Nothing here."),
+        Some(Ok(_)) => ("200 OK", "dialedin is connected", "You can close this tab and go back to dialedin."),
         Some(Err(AuthError::StateMismatch)) => {
-            ("400 Bad Request", "Sign-in did not match", "Start the sign-in again from DialedIn.")
+            ("400 Bad Request", "Sign-in did not match", "Start the sign-in again from dialedin.")
         }
         Some(Err(_)) => ("200 OK", "Sign-in cancelled", "Nothing was connected. You can close this tab."),
     };

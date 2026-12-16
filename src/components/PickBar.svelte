@@ -4,7 +4,7 @@
 
 {#if app.picking}
   <div class="pick" class:rest={app.picking.side === "rest"}>
-    <span>Choosing <b>{app.picking.label}</b>. Open a playlist, album or artist, or press Use on any tile.</span>
+    <span>Choosing <b>{app.picking.side === "focus" ? "Focus" : "Rest"} Block music</b>. Open a playlist, album or artist, or press Use on any tile.</span>
     <button class="btn" onclick={cancelPick}>Cancel</button>
   </div>
 {/if}

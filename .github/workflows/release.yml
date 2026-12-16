@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   macos:
-    name: Build DialedIn.app (universal)
+    name: Build dialedin.app (universal)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +31,10 @@ jobs:
         run: npm run tauri build -- --target universal-apple-darwin
       - uses: actions/upload-artifact@v4
         with:
-          name: DialedIn-macos-universal
+          name: dialedin-macos-universal
           path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
-        run: gh release create "$GITHUB_REF_NAME" target/universal-apple-darwin/release/bundle/dmg/*.dmg --generate-notes --title "DialedIn $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" target/universal-apple-darwin/release/bundle/dmg/*.dmg --generate-notes --title "dialedin $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}

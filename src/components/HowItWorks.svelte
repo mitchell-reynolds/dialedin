@@ -6,24 +6,32 @@
   const w45 = landingWindow(45 * 60);
   const points = [
     {
-      title: "A split has two sides",
-      text: "Focus and rest each get their own music. When the sound changes, the block changed. There are no alarms between blocks.",
+      title: "A pomo is a Focus Block and a Rest Block",
+      text: "Each has its own music. When the sound changes, the block changed. Pick something clearly different for rest. With 0 minutes of rest, Focus Blocks run back to back.",
+    },
+    {
+      title: "A schedule is the pomos you line up",
+      text: "Click a pomo to add it, also while the schedule runs. If you set a finish time, the blocks stretch or shrink to meet it. At the end the music fades in three steps and one soft bell rings.",
     },
     {
       title: "Times are approximate, on purpose",
-      text: `DialedIn lets a song finish instead of cutting it off. A 45 minute block ends between ${dur(w45[0] * 1000)} and ${dur(w45[1] * 1000)}, usually a little over. Skip songs as often as you like; the block still lands in that range.`,
+      text: `dialedin lets a song finish instead of cutting it off. A 45 minute block ends between ${dur(w45[0] * 1000)} and ${dur(w45[1] * 1000)}, usually a little over. With shuffle on, it may choose the last song so the block ends on time. In order is never reordered: it picks up where it stopped, and a long last song fades out.`,
+    },
+    {
+      title: "The timer does not stop",
+      text: "Pausing the music does not pause the timer. The next block starts its own music when its time comes.",
     },
     {
       title: "Focus music is locked",
-      text: "While a focus block runs you can skip and queue songs, but you cannot switch to other music. Rest music can change any time, and so can whatever comes next.",
+      text: "During a Focus Block you can skip and queue songs, but not switch to other music. Click a later block in the timeline to change what it plays.",
     },
     {
-      title: "Stack splits to fill your time",
-      text: "Line up as many splits as you want. Set a finish time and the blocks adjust to meet it. The last one fades out over a couple of minutes and ends with a single soft bell.",
+      title: "Presets are starting points",
+      text: "Manager mode is for days cut up by meetings, Maker mode for longer work, Deep work for the longest stretches. Right-click a preset to change it.",
     },
     {
       title: "Spotify plays the music",
-      text: "DialedIn controls Spotify, it does not replace it. Keep the Spotify app open on this Mac (hidden is fine) or use any other Spotify device. Premium is required.",
+      text: "Keep the Spotify app open on this Mac (hidden is fine) or use any other Spotify device. Premium is required.",
     },
   ];
 </script>
@@ -31,10 +39,10 @@
 <svelte:window onkeydown={(e) => e.key === "Escape" && closeHelp()} />
 
 <div class="scrim" role="presentation" onclick={closeHelp}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-label="How DialedIn works">
+<div class="sheet" role="dialog" aria-modal="true" aria-label="How dialedin works">
   <div class="head">
     <Signature focus={45} rest={15} active="focus" size={40} />
-    <h1>How DialedIn works</h1>
+    <h1>How dialedin works</h1>
   </div>
   <dl>
     {#each points as p}

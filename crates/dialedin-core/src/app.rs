@@ -13,7 +13,7 @@ use crate::spotify::auth::{self, TokenSource, Tokens};
 use crate::spotify::http::HttpSpotify;
 use crate::spotify::sim::Sim;
 use crate::spotify::{AlbumRef, RepeatMode, SpotifyApi, SpotifyError, UserProfile};
-use crate::store::{StackDraft, Store, save_tokens_in};
+use crate::store::{ScheduleDraft, Store, save_tokens_in};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -35,11 +35,11 @@ pub struct AppOptions {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AppEvent {
-    Status { status: Status },
+    Status { status: Box<Status> },
     Snapshot { snapshot: Arc<Snapshot> },
     Bell,
     Toast { level: String, message: String },
-    PhaseChanged { kind: PhaseKind, split_name: String, source_name: String, index: usize },
+    PhaseChanged { kind: PhaseKind, pomo_name: String, source_name: String, index: usize },
     SessionDone,
 }
 
@@ -96,7 +96,7 @@ impl From<EngineError> for RpcError {
             EngineError::Spotify(s) => s.into(),
             EngineError::Locked(m) => RpcError::new("locked", m),
             EngineError::Invalid(m) => RpcError::new("invalid", m),
-            EngineError::Gone => RpcError::new("not_connected", "DialedIn is not connected to Spotify."),
+            EngineError::Gone => RpcError::new("not_connected", "dialedin is not connected to Spotify."),
         }
     }
 }
@@ -144,7 +144,7 @@ impl App {
         let store = Store::load(&opts.data_dir);
         let (events, _) = broadcast::channel(256);
         let http = reqwest::Client::builder()
-            .user_agent(concat!("DialedIn/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("dialedin/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_default();
@@ -209,7 +209,7 @@ impl App {
 
     async fn emit_status(&self) {
         let status = self.status().await;
-        let _ = self.0.events.send(AppEvent::Status { status });
+        let _ = self.0.events.send(AppEvent::Status { status: Box::new(status) });
     }
 
     // ---- Connections ----
@@ -244,8 +244,8 @@ impl App {
                     EngineEvent::Bell => AppEvent::Bell,
                     EngineEvent::Toast { level, message } => AppEvent::Toast { level, message },
                     EngineEvent::SessionDone => AppEvent::SessionDone,
-                    EngineEvent::PhaseChanged { kind, split_name, source_name, index } => {
-                        AppEvent::PhaseChanged { kind, split_name, source_name, index }
+                    EngineEvent::PhaseChanged { kind, pomo_name, source_name, index } => {
+                        AppEvent::PhaseChanged { kind, pomo_name, source_name, index }
                     }
                 });
             }
@@ -364,7 +364,7 @@ impl App {
                 ];
                 let url: String = arg(&p, "url")?;
                 if !ALLOWED.iter().any(|a| url.starts_with(a)) {
-                    return Err(RpcError::invalid("That link cannot be opened from DialedIn."));
+                    return Err(RpcError::invalid("That link cannot be opened from dialedin."));
                 }
                 (self.0.opts.open_url)(&url);
                 ok(())
@@ -517,45 +517,45 @@ impl App {
             "player.queue" => self.engine(Command::QueueAdd(arg(&p, "uri")?)).await,
             "player.refresh" => self.engine(Command::Refresh).await,
 
-            "splits.list" => ok(self.0.store.lock().unwrap().data.splits.clone()),
-            "splits.save" => {
-                let mut split: Split = arg(&p, "split")?;
-                if split.name.trim().is_empty() {
-                    return Err(RpcError::invalid("Give the split a name."));
+            "pomos.list" => ok(self.0.store.lock().unwrap().data.pomos.clone()),
+            "pomos.save" => {
+                let mut pomo: Pomo = arg(&p, "pomo")?;
+                if pomo.name.trim().is_empty() {
+                    return Err(RpcError::invalid("Give the pomo a name."));
                 }
                 {
                     let mut s = self.0.store.lock().unwrap();
-                    if split.id.is_empty() {
-                        split.id = crate::util::new_id("split");
+                    if pomo.id.is_empty() {
+                        pomo.id = crate::util::new_id("pomo");
                     }
-                    match s.data.splits.iter_mut().find(|x| x.id == split.id) {
-                        Some(existing) => *existing = split.clone(),
-                        None => s.data.splits.push(split.clone()),
+                    match s.data.pomos.iter_mut().find(|x| x.id == pomo.id) {
+                        Some(existing) => *existing = pomo.clone(),
+                        None => s.data.pomos.push(pomo.clone()),
                     }
                 }
                 self.save()?;
-                ok(split)
+                ok(pomo)
             }
-            "splits.delete" => {
+            "pomos.delete" => {
                 let id: String = arg(&p, "id")?;
                 {
                     let mut s = self.0.store.lock().unwrap();
-                    s.data.splits.retain(|x| x.id != id);
-                    s.data.stack.entries.retain(|e| e.split_id != id);
+                    s.data.pomos.retain(|x| x.id != id);
+                    s.data.schedule.entries.retain(|e| e.pomo_id != id);
                 }
                 self.save()?;
                 ok(())
             }
-            "stack.get" => ok(self.0.store.lock().unwrap().data.stack.clone()),
-            "stack.set" => {
-                let draft: StackDraft = arg(&p, "stack")?;
-                self.0.store.lock().unwrap().data.stack = draft;
+            "schedule.get" => ok(self.0.store.lock().unwrap().data.schedule.clone()),
+            "schedule.set" => {
+                let draft: ScheduleDraft = arg(&p, "schedule")?;
+                self.0.store.lock().unwrap().data.schedule = draft;
                 self.save()?;
                 ok(())
             }
 
             "session.preview" => {
-                let plan: StackPlan = arg(&p, "plan")?;
+                let plan: SchedulePlan = arg(&p, "plan")?;
                 let now = match self.conn().await {
                     Ok((_, _, clock)) => clock.now_ms(),
                     Err(_) => crate::clock::wall_ms(),
@@ -563,7 +563,7 @@ impl App {
                 ok(schedule::preview(&plan, now))
             }
             "session.suggest" => {
-                let (repeat, scale) = schedule::suggest_repeat(arg(&p, "avail_ms")?, arg(&p, "split_ms")?);
+                let (repeat, scale) = schedule::suggest_repeat(arg(&p, "avail_ms")?, arg(&p, "pomo_ms")?);
                 ok(json!({ "repeat": repeat, "scale": scale }))
             }
             "session.start" => self.engine_waking_spotify(Command::Start(arg(&p, "plan")?)).await,
@@ -573,8 +573,11 @@ impl App {
             "session.extend" => self.engine(Command::Extend(arg(&p, "ms")?)).await,
             "session.dismiss" => self.engine(Command::Dismiss).await,
             "session.set_source" => {
-                let cmd =
-                    Command::SetSource { kind: arg(&p, "kind")?, source: arg(&p, "source")?, order: arg(&p, "order")? };
+                let cmd = Command::SetSource {
+                    index: arg(&p, "index")?,
+                    source: arg(&p, "source")?,
+                    order: arg(&p, "order")?,
+                };
                 self.engine(cmd).await
             }
 
@@ -694,17 +697,17 @@ mod tests {
 
         let source =
             |pl: &Value| json!({ "uri": pl["uri"], "kind": "playlist", "name": pl["name"], "total": pl["total"] });
-        let split = app
+        let pomo = app
             .rpc(
-                "splits.save",
-                json!({ "split": { "id": "", "name": "Metal 45/15",
+                "pomos.save",
+                json!({ "pomo": { "id": "", "name": "Metal 45/15",
                     "focus": { "secs": 2700, "source": source(&focus), "order": "shuffle" },
                     "rest": { "secs": 900, "source": source(&rest), "order": "shuffle" } } }),
             )
             .await
             .unwrap();
-        assert!(split["id"].as_str().unwrap().starts_with("split_"));
-        let plan = json!({ "entries": [{ "split": split, "repeat": 2 }] });
+        assert!(pomo["id"].as_str().unwrap().starts_with("pomo_"));
+        let plan = json!({ "entries": [{ "pomo": pomo, "repeat": 2 }] });
         let preview = app.rpc("session.preview", json!({ "plan": plan })).await.unwrap();
         assert_eq!(preview["blocks"].as_array().unwrap().len(), 4);
         assert_eq!(preview["nominal_ms"], 7_200_000);
@@ -732,7 +735,7 @@ mod tests {
             launch_spotify: Arc::new(|| {}),
             platform: "test".into(),
         });
-        assert_eq!(again.rpc("splits.list", json!({})).await.unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(again.rpc("pomos.list", json!({})).await.unwrap().as_array().unwrap().len(), 1);
         assert_eq!(app.rpc("nope", json!({})).await.unwrap_err().code, "unknown_method");
         std::fs::remove_dir_all(&dir).unwrap();
     }

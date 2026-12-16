@@ -21,34 +21,41 @@ export interface Side {
   order: PlayOrder;
 }
 
-export interface Split {
+export interface Pomo {
   id: string;
   name: string;
+  description: string;
   focus: Side;
   rest: Side;
 }
 
-export interface StackEntry {
-  split: Split;
+export interface ScheduleEntry {
+  pomo: Pomo;
   repeat: number;
 }
 
-export interface StackPlan {
-  entries: StackEntry[];
+export interface SchedulePlan {
+  entries: ScheduleEntry[];
   finish_at_ms?: number | null;
 }
 
 export interface DraftEntry {
-  split_id: string;
+  pomo_id: string;
   repeat: number;
 }
 
-export interface StackDraft {
+export interface ScheduleDraft {
   entries: DraftEntry[];
-  finish_at: string | null;
+}
+
+export interface Preset {
+  name: string;
+  focus_min: number;
+  rest_min: number;
 }
 
 export interface Settings {
+  presets: Preset[];
   wind_down_secs: number;
   bell: boolean;
   lead_ms: number;
@@ -102,7 +109,8 @@ export interface PhaseView {
   index: number;
   entry: number;
   round: number;
-  split_name: string;
+  pomo_id: string;
+  pomo_name: string;
   kind: PhaseKind;
   source: Source;
   order: PlayOrder;
@@ -114,18 +122,18 @@ export interface PhaseView {
 
 export interface SessionView {
   id: number;
-  status: "running" | "paused" | "wind_down" | "done";
+  status: "running" | "done";
   phases: PhaseView[];
   current: number;
   started_at_ms: number;
   ends_at_ms: number;
   anchored: boolean;
   target_ms: number;
+  /** What every countdown counts down to. */
+  timer_ends_ms: number;
   window: { early_ms: number; late_ms: number };
   landing: { mode: LandingMode; at_ms: number | null; track_uri: string | null };
   locked: boolean;
-  paused_since_ms: number | null;
-  wind_down_from_ms: number | null;
 }
 
 export interface Snapshot {
@@ -203,7 +211,7 @@ export interface SearchResults {
 
 export interface PreviewBlock {
   kind: PhaseKind;
-  split_name: string;
+  pomo_name: string;
   entry: number;
   start_ms: number;
   end_ms: number;
@@ -224,13 +232,12 @@ export type AppEvent =
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "bell" }
   | { type: "toast"; level: string; message: string }
-  | { type: "phase_changed"; kind: PhaseKind; split_name: string; source_name: string; index: number }
+  | { type: "phase_changed"; kind: PhaseKind; pomo_name: string; source_name: string; index: number }
   | { type: "session_done" };
 
 export type Route =
   | { name: "home" }
-  | { name: "library" }
-  | { name: "search" }
+  | { name: "spotify" }
   | { name: "liked" }
   | { name: "playlist"; id: string }
   | { name: "album"; id: string }

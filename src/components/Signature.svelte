@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A split written the way sheet music writes a time signature: focus minutes
+  // A pomo written the way sheet music writes a time signature: focus minutes
   // over rest minutes. The side that is playing is lit.
   import type { PhaseKind } from "../lib/types";
 

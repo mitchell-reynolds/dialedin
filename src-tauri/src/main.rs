@@ -1,4 +1,4 @@
-//! The macOS shell around the DialedIn core.
+//! The macOS shell around the dialedin core.
 //!
 //! All behavior lives in `dialedin-core`. This file only adapts it to the
 //! desktop: one `rpc` command, one event channel, a menu bar item that shows
@@ -91,7 +91,7 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // On macOS the red button hides the window; DialedIn keeps running in
+            // On macOS the red button hides the window; dialedin keeps running in
             // the menu bar. Cmd+Q quits.
             if let WindowEvent::CloseRequested { api, .. } = event
                 && cfg!(target_os = "macos")
@@ -102,7 +102,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![rpc])
         .build(tauri::generate_context!())
-        .expect("failed to start DialedIn");
+        .expect("failed to start dialedin");
 
     app.run(|handle, event| {
         // Clicking the dock icon brings the window back.

@@ -1,18 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { app, call, init, session, togglePlay } from "./lib/store.svelte";
+  import { app, call, init, togglePlay } from "./lib/store.svelte";
   import Collection from "./components/Collection.svelte";
   import Connect from "./components/Connect.svelte";
   import HowItWorks from "./components/HowItWorks.svelte";
-  import Library from "./components/Library.svelte";
   import PickBar from "./components/PickBar.svelte";
   import PlayerBar from "./components/PlayerBar.svelte";
-  import Search from "./components/Search.svelte";
-  import SessionView from "./components/SessionView.svelte";
+  import PomoEditor from "./components/PomoEditor.svelte";
+  import Schedule from "./components/Schedule.svelte";
   import SettingsPage from "./components/SettingsPage.svelte";
   import Sidebar from "./components/Sidebar.svelte";
-  import SplitEditor from "./components/SplitEditor.svelte";
-  import StackBuilder from "./components/StackBuilder.svelte";
+  import Spotify from "./components/Spotify.svelte";
   import Toasts from "./components/Toasts.svelte";
 
   onMount(() => {
@@ -39,7 +37,7 @@
   <div class="boot"></div>
 {:else if app.offline}
   <div class="boot">
-    <p>DialedIn's engine did not start. Quit and open DialedIn again.</p>
+    <p>dialedin's engine did not start. Quit and open dialedin again.</p>
   </div>
 {:else if !connected}
   <Connect />
@@ -59,14 +57,10 @@
         </div>
       {/if}
       <div class="view">
-        {#if route.name === "home"}
-          {#if session()}<SessionView />{:else}<StackBuilder />{/if}
-        {:else if route.name === "editor" && app.editor}
-          <SplitEditor />
-        {:else if route.name === "library"}
-          <Library />
-        {:else if route.name === "search"}
-          <Search />
+        {#if route.name === "editor" && app.editor}
+          <PomoEditor />
+        {:else if route.name === "spotify"}
+          <Spotify />
         {:else if route.name === "liked"}
           <Collection kind="liked" />
         {:else if route.name === "playlist"}
@@ -78,7 +72,7 @@
         {:else if route.name === "settings"}
           <SettingsPage />
         {:else}
-          <StackBuilder />
+          <Schedule />
         {/if}
       </div>
     </main>

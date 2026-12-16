@@ -1,6 +1,6 @@
 //! End-to-end sessions against the simulated Spotify, on a paused clock.
 //!
-//! These tests run whole stacks in virtual time: hours of "music" finish in
+//! These tests run whole schedules in virtual time: hours of "music" finish in
 //! milliseconds, and every boundary is checked against the tolerance window.
 
 use dialedin_core::clock::Clock;
@@ -28,10 +28,11 @@ fn src(id: &str, total: usize) -> Source {
     }
 }
 
-fn split(name: &str, focus: (&str, usize, u32), rest: (&str, usize, u32), order: PlayOrder) -> Split {
-    Split {
+fn pomo(name: &str, focus: (&str, usize, u32), rest: (&str, usize, u32), order: PlayOrder) -> Pomo {
+    Pomo {
         id: name.into(),
         name: name.into(),
+        description: String::new(),
         focus: Side { secs: focus.2 * 60, source: Some(src(focus.0, focus.1)), order },
         rest: Side { secs: rest.2 * 60, source: Some(src(rest.0, rest.1)), order },
     }
@@ -88,14 +89,14 @@ fn in_window(len_ms: i64, nominal_ms: i64) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_split_lands_on_song_boundaries_and_rings_the_bell() {
+async fn a_pomo_lands_on_song_boundaries_and_rings_the_bell() {
     let focus: Vec<i64> = vec![210; 20];
     let rest: Vec<i64> = vec![180; 10];
     let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
     let mut events = r.h.subscribe();
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 20, 25), ("rest", 10, 5), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 20, 25), ("rest", 10, 5), PlayOrder::InOrder),
             repeat: 1,
         }],
         finish_at_ms: None,
@@ -125,12 +126,10 @@ async fn a_split_lands_on_song_boundaries_and_rings_the_bell() {
     }
     assert_eq!(got.iter().filter(|e| matches!(e, EngineEvent::Bell)).count(), 1);
     assert!(got.iter().any(|e| matches!(e, EngineEvent::SessionDone)));
-    // The wind-down lowered the volume in several steps before the pause.
+    // The fade is three steps of x 0.8, then the pause, then the old volume.
     let log = r.sim.log();
     let vols: Vec<u8> = log.iter().filter_map(|l| l.strip_prefix("volume ")).filter_map(|v| v.parse().ok()).collect();
-    assert!(vols.len() >= 8, "volume steps: {vols:?}");
-    assert!(vols[..vols.len() - 1].windows(2).all(|w| w[1] <= w[0]), "monotonic fade: {vols:?}");
-    assert_eq!(*vols.last().unwrap(), 70);
+    assert_eq!(vols, vec![56, 45, 36, 70]);
     let pause_at = log.iter().rposition(|l| l == "pause").unwrap();
     let restore_at = log.iter().rposition(|l| l == "volume 70").unwrap();
     assert!(pause_at < restore_at, "volume returns only after the pause");
@@ -141,12 +140,12 @@ async fn a_split_lands_on_song_boundaries_and_rings_the_bell() {
 /// which lands the block exactly on 25:00.
 const TRICKY: [i64; 11] = [300, 300, 300, 300, 200, 500, 150, 100, 130, 90, 480];
 
-fn tricky_plan(order: PlayOrder) -> StackPlan {
-    let mut sp = split("s", ("focus", 11, 25), ("rest", 6, 5), order);
+fn tricky_plan(order: PlayOrder) -> SchedulePlan {
+    let mut sp = pomo("s", ("focus", 11, 25), ("rest", 6, 5), order);
     // No track count: the engine then starts at the top of the list, which
     // keeps this scenario predictable.
     sp.focus.source.as_mut().unwrap().total = None;
-    StackPlan { entries: vec![StackEntry { split: sp, repeat: 1 }], finish_at_ms: None }
+    SchedulePlan { entries: vec![ScheduleEntry { pomo: sp, repeat: 1 }], finish_at_ms: None }
 }
 
 #[tokio::test(start_paused = true)]
@@ -206,9 +205,9 @@ async fn skipping_songs_never_breaks_the_window() {
     let focus: Vec<i64> = (0..40).map(|i| 150 + (i * 37) % 210).collect();
     let rest: Vec<i64> = (0..20).map(|i| 170 + (i * 53) % 160).collect();
     let r = rig(&[("focus", false, &focus), ("rest", false, &rest)]);
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 40, 45), ("rest", 20, 15), PlayOrder::Shuffle),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 40, 45), ("rest", 20, 15), PlayOrder::Shuffle),
             repeat: 2,
         }],
         finish_at_ms: None,
@@ -239,9 +238,9 @@ async fn a_long_piece_is_faded_out_at_the_target() {
     let focus: Vec<i64> = vec![600; 6];
     let rest: Vec<i64> = vec![180; 6];
     let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 6, 25), ("rest", 6, 5), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 6, 25), ("rest", 6, 5), PlayOrder::InOrder),
             repeat: 1,
         }],
         finish_at_ms: None,
@@ -255,7 +254,7 @@ async fn a_long_piece_is_faded_out_at_the_target() {
     let play = log.iter().position(|l| l == "play spotify:playlist:rest").expect("switched to rest");
     let before: Vec<u8> =
         log[..play].iter().filter_map(|l| l.strip_prefix("volume ")).filter_map(|v| v.parse().ok()).collect();
-    assert!(before.len() >= 4 && before.windows(2).all(|w| w[1] < w[0]), "fade before the cut: {before:?}");
+    assert_eq!(before, vec![56, 45, 36], "fade before the cut");
     assert!(log[play..].iter().any(|l| l == "volume 70"), "volume restored after the cut");
     assert_eq!(r.sim.volume(), Some(70));
 }
@@ -267,9 +266,9 @@ async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
     let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
     let mut events = r.h.subscribe();
     let anchor = T0 + 60 * MIN;
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
             repeat: 2,
         }],
         finish_at_ms: Some(anchor),
@@ -302,62 +301,12 @@ async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn pausing_stretches_an_open_stack_but_not_an_anchored_one() {
-    let focus: Vec<i64> = vec![200; 40];
-    let rest: Vec<i64> = vec![200; 40];
-
-    // Open stack: a 5-minute pause pushes the block's target by 5 minutes.
-    let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 40, 25), ("rest", 40, 5), PlayOrder::InOrder),
-            repeat: 1,
-        }],
-        finish_at_ms: None,
-    };
-    r.h.send(Command::Start(plan.clone())).await.unwrap();
-    r.secs(600).await;
-    let target = r.snap().core.session.as_ref().unwrap().target_ms;
-    r.h.send(Command::Pause).await.unwrap();
-    assert_eq!(r.snap().core.session.as_ref().unwrap().status, SessionStatus::Paused);
-    r.secs(300).await;
-    assert!(!r.sim.is_playing());
-    r.h.send(Command::Resume).await.unwrap();
-    r.secs(1).await;
-    let sess = r.snap().core.session.clone().unwrap();
-    assert_eq!(sess.status, SessionStatus::Running);
-    assert!((sess.target_ms - (target + 300_000)).abs() <= 1_500);
-
-    // A pause made outside the app (headphones off) is noticed too.
-    r.sim.pause().await.unwrap();
-    r.until(20, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Paused)).await;
-    r.sim.play(Default::default()).await.unwrap();
-    r.until(20, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Running)).await;
-
-    // Anchored stack: the finish time holds, the remaining blocks shrink.
-    let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
-    let anchor = T0 + 30 * MIN;
-    r.h.send(Command::Start(StackPlan { finish_at_ms: Some(anchor), ..plan })).await.unwrap();
-    r.secs(600).await;
-    let target = r.snap().core.session.as_ref().unwrap().target_ms;
-    r.h.send(Command::Pause).await.unwrap();
-    r.secs(300).await;
-    r.h.send(Command::Resume).await.unwrap();
-    r.secs(1).await;
-    let sess = r.snap().core.session.clone().unwrap();
-    assert!(sess.target_ms < target + 300_000, "anchored block does not simply shift");
-    assert_eq!(sess.ends_at_ms, anchor);
-    let s = r.until(3600, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
-    assert!((s.core.session.as_ref().unwrap().phases[1].end_ms - anchor).abs() <= 50);
-}
-
-#[tokio::test(start_paused = true)]
 async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
     let a: Vec<i64> = vec![200; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a), ("calm", false, &a)]);
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
             repeat: 2,
         }],
         finish_at_ms: None,
@@ -378,13 +327,15 @@ async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
     assert_ne!(r.sim.current_uri(), before);
     r.h.send(Command::QueueAdd("spotify:track:t5".into())).await.unwrap();
 
-    // Changing focus music now only touches the next focus block.
-    r.h.send(Command::SetSource { kind: PhaseKind::Focus, source: src("other", 30), order: None }).await.unwrap();
-    // Changing rest music touches the upcoming rest blocks.
-    r.h.send(Command::SetSource { kind: PhaseKind::Rest, source: src("calm", 30), order: None }).await.unwrap();
+    // So is the running block itself, but any later block can change.
+    let set = |index, name| Command::SetSource { index, source: src(name, 30), order: None };
+    assert!(matches!(r.h.send(set(0, "other")).await, Err(EngineError::Locked(_))));
+    assert!(matches!(r.h.send(set(9, "other")).await, Err(EngineError::Invalid(_))));
+    r.h.send(set(1, "calm")).await.unwrap();
+    r.h.send(set(2, "other")).await.unwrap();
     let sess = r.snap().core.session.clone().unwrap();
     let names: Vec<&str> = sess.phases.iter().map(|p| p.source.name.as_str()).collect();
-    assert_eq!(names, vec!["focus", "calm", "other", "calm"]);
+    assert_eq!(names, vec!["focus", "calm", "other", "rest"]);
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
 
     // During rest, the rest music can be swapped on the spot.
@@ -392,7 +343,7 @@ async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:calm"));
     assert!(!r.snap().core.session.as_ref().unwrap().locked);
     let target = r.snap().core.session.as_ref().unwrap().target_ms;
-    r.h.send(Command::SetSource { kind: PhaseKind::Rest, source: src("rest", 30), order: None }).await.unwrap();
+    r.h.send(set(1, "rest")).await.unwrap();
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
     assert_eq!(r.snap().core.session.as_ref().unwrap().target_ms, target, "the clock keeps running");
 
@@ -404,9 +355,9 @@ async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
 async fn outages_at_a_boundary_are_retried() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 30, 25), ("rest", 30, 15), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 15), PlayOrder::InOrder),
             repeat: 2,
         }],
         finish_at_ms: None,
@@ -415,9 +366,8 @@ async fn outages_at_a_boundary_are_retried() {
     // Knock Spotify out right before the first switch (24:30).
     r.until(30 * 60, |_| r.elapsed() >= 24 * MIN + 27_000).await;
     r.sim.fail_next(6);
-    let s = r
-        .until(120, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1 && x.status == SessionStatus::Running))
-        .await;
+    let s = r.until(120, |_| r.sim.context_uri().as_deref() == Some("spotify:playlist:rest")).await;
+    assert_eq!(s.core.session.as_ref().unwrap().current, 1);
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
     assert!(s.core.session.as_ref().unwrap().phases[1].start_ms - T0 < 26 * MIN);
     // And the session still completes.
@@ -430,9 +380,9 @@ async fn starting_without_a_device_is_a_clear_error() {
     let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
     r.sim.drop_devices();
     r.secs(6).await;
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
             repeat: 1,
         }],
         finish_at_ms: None,
@@ -446,9 +396,9 @@ async fn starting_without_a_device_is_a_clear_error() {
 async fn repeat_one_and_skip_phase_and_stop() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
-    let plan = StackPlan {
-        entries: vec![StackEntry {
-            split: split("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+    let plan = SchedulePlan {
+        entries: vec![ScheduleEntry {
+            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
             repeat: 2,
         }],
         finish_at_ms: None,
@@ -471,15 +421,15 @@ async fn repeat_one_and_skip_phase_and_stop() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn splits_can_be_added_to_a_running_stack() {
+async fn pomos_can_be_added_to_a_running_schedule() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a)]);
-    let one = |name: &str, focus: &str| StackEntry {
-        split: split(name, (focus, 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
+    let one = |name: &str, focus: &str| ScheduleEntry {
+        pomo: pomo(name, (focus, 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
         repeat: 1,
     };
-    r.h.send(Command::Start(StackPlan { entries: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
-    // During the last block of the original stack, add another split.
+    r.h.send(Command::Start(SchedulePlan { entries: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
+    // During the last block of the original schedule, add another pomo.
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert_eq!(r.snap().core.session.as_ref().unwrap().landing.mode, LandingMode::Final);
     r.h.send(Command::Append(vec![one("b", "other")])).await.unwrap();
@@ -515,13 +465,14 @@ async fn liked_songs_and_artists_work_as_music_too() {
         subtitle: None,
         total: None,
     };
-    let sp = Split {
+    let sp = Pomo {
         id: "x".into(),
         name: "x".into(),
+        description: String::new(),
         focus: Side { secs: 25 * 60, source: Some(Source::liked(None)), order: PlayOrder::Shuffle },
         rest: Side { secs: 5 * 60, source: Some(artist), order: PlayOrder::InOrder },
     };
-    r.h.send(Command::Start(StackPlan { entries: vec![StackEntry { split: sp, repeat: 1 }], finish_at_ms: None }))
+    r.h.send(Command::Start(SchedulePlan { entries: vec![ScheduleEntry { pomo: sp, repeat: 1 }], finish_at_ms: None }))
         .await
         .unwrap();
     assert!(r.sim.log().iter().any(|l| l.starts_with("play uris[")), "liked songs play as a list: {:?}", r.sim.log());
@@ -530,4 +481,80 @@ async fn liked_songs_and_artists_work_as_music_too() {
     assert!(in_window(phase_len(&s, 0), 25 * MIN), "focus ran {} ms", phase_len(&s, 0));
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:artist:simar0"));
     r.until(20 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+}
+
+fn one_pomo(focus_min: u32, rest_min: u32, repeat: u32, finish_at_ms: Option<i64>) -> SchedulePlan {
+    let pomo = pomo("s", ("focus", 30, focus_min), ("rest", 30, rest_min), PlayOrder::InOrder);
+    SchedulePlan { entries: vec![ScheduleEntry { pomo, repeat }], finish_at_ms }
+}
+
+fn two_lists() -> Rig {
+    let a: Vec<i64> = vec![210; 30];
+    rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a)])
+}
+
+#[tokio::test(start_paused = true)]
+async fn five_more_minutes_during_the_final_fade_brings_the_volume_back() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 10, 1, None))).await.unwrap();
+    r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    r.until(10 * 60, |_| r.sim.volume() < Some(60)).await;
+    r.h.send(Command::Extend(5 * MIN)).await.unwrap();
+    r.secs(3).await;
+    assert_eq!(r.sim.volume(), Some(70));
+    // It fades again at the new end.
+    r.until(10 * 60, |_| r.sim.volume() < Some(60)).await;
+    r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+    assert_eq!(r.sim.volume(), Some(70));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rest_music_changed_while_paused_is_what_play_starts() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 10, 2, None))).await.unwrap();
+    r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    r.secs(30).await;
+    r.h.send(Command::Pause).await.unwrap();
+    r.h.send(Command::SetSource { index: 1, source: src("other", 30), order: None }).await.unwrap();
+    assert!(!r.sim.is_playing(), "choosing music does not end the pause");
+    r.h.send(Command::Resume).await.unwrap();
+    assert!(r.sim.is_playing());
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:other"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timer_keeps_running_while_the_music_is_paused() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 10, 1, None))).await.unwrap();
+    r.secs(600).await;
+    r.h.send(Command::Pause).await.unwrap();
+    // The block ends on time and the next one starts its music.
+    r.until(16 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert!((phase_len(&r.snap(), 0) - 25 * MIN).abs() <= 1_000);
+    r.secs(2).await;
+    assert!(r.sim.is_playing());
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
+    let s = r.snap();
+    let ends = s.core.session.as_ref().unwrap().ends_at_ms;
+    assert_eq!(s.secs_left(Duration::from_secs(60)), Some((ends - s.now_ms + 999) / 1000 - 60));
+    // Pausing during the final fade is no different.
+    r.until(10 * 60, |_| r.sim.volume() < Some(60)).await;
+    r.h.send(Command::Pause).await.unwrap();
+    r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+    assert!((r.clock.now_ms() - ends).abs() <= 1_500);
+}
+
+#[tokio::test(start_paused = true)]
+async fn skipping_a_block_during_a_finish_time_fade_fades_again() {
+    let r = two_lists();
+    // 30 min of blocks squeezed into 16: the fade starts before the last block.
+    r.h.send(Command::UpdateSettings(Settings { wind_down_secs: 300, ..Default::default() })).await.unwrap();
+    r.h.send(Command::Start(one_pomo(25, 5, 1, Some(T0 + 16 * MIN)))).await.unwrap();
+    r.until(16 * 60, |_| r.sim.volume() < Some(70)).await;
+    assert_eq!(r.snap().core.session.as_ref().unwrap().current, 0, "still in focus");
+    r.h.send(Command::SkipPhase).await.unwrap();
+    r.secs(1).await;
+    assert_eq!(r.sim.volume(), Some(70));
+    // Five minutes are left, and a fade takes at most 40% of the last block.
+    r.until(4 * 60, |_| r.sim.volume() < Some(70)).await;
 }

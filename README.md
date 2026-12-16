@@ -80,17 +80,16 @@ The build is not notarized by Apple yet, so macOS blocks the first launch. Open 
 
 ### Build from source
 
-You need [Rust](https://rustup.rs) 1.92 or later (`rustup update`), Node 20.19 or later, & the Xcode command line tools (`xcode-select --install`).
+You need [Rust](https://rustup.rs) 1.92 or later, [Node](https://nodejs.org/en/download) 20.19+, 22.12+, or 24+, & the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/mitchell-reynolds/dialedin.git
 cd dialedin
-npm install
-npm run tauri build
+./scripts/build.sh
 open target/release/bundle/macos/DialedIn.app
 ```
 
-The first build takes a few minutes. Drag `DialedIn.app` to Applications if you want to keep it.
+The script checks those requirements first & tells you how to fix anything missing, then runs `npm install` & `npm run tauri build`. `./scripts/build.sh --check` only checks. The first build takes a few minutes. Drag `DialedIn.app` to Applications if you want to keep it.
 
 ### Try it without an account
 
@@ -147,6 +146,7 @@ npm run build && npm run demo        # then open http://127.0.0.1:4747
 
 # Tests
 cargo test -p dialedin-core             # engine, landing, schedule, auth, API mapping
+./scripts/build.test.sh              # the build script, against fake tools
 npm run check                        # Svelte & TypeScript
 npm run build && cargo build -p dialedin-devserver && npm run e2e
 ```

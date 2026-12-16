@@ -1,9 +1,8 @@
 /*
-  DialedIn's look, in one place.
+  dialedin's look, in one place.
 
-  Two zones share the window. The app's own chrome (session, stacks, splits)
-  uses warm near-blacks with bone text. The Spotify zone (library, search,
-  player) sits on Spotify's own canvas color so it reads as their territory.
+  Two zones share the window. The app's own chrome (schedule, pomos) uses
+  warm near-blacks with bone text. The Spotify zone (browsing, player) sits on Spotify's own canvas color so it reads as their territory.
   Selection is always the same: a gray fill with a thin bone outline.
 
   The one loud thing is the numerals: block lengths and the countdown are set
@@ -22,9 +21,9 @@
   --text: #e4e2d8;
   --ash: #9c9a92;
   --dim: #6d6b65;
-  /* The two sides of a split */
+  /* The two sides of a pomo */
   --focus: #faf9f5;
-  --rest: #9db4c0;
+  --rest: #86b3ea;
   --danger: #e0786c;
   /* Spotify zone */
   --sp-base: #121212;

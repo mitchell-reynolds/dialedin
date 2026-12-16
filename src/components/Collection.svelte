@@ -89,7 +89,7 @@
           <p class="muted">{detail}</p>
           <div class="acts">
             {#if app.picking}
-              <button class="pill light" onclick={() => choose(source!)}>Use for {app.picking.side}</button>
+              <button class="pill light" onclick={() => choose(source!)}>Use for this {app.picking.side === "focus" ? "Focus" : "Rest"} Block</button>
               <button class="pill" onclick={() => play(source!)}>Listen first</button>
             {:else}
               <button class="pill light" onclick={() => play(source!)}><Icon name="play" size={15} />Play</button>
@@ -101,7 +101,7 @@
       {#if unreadable}
         <p class="note">
           Spotify only shares a playlist's song list with apps when you own the playlist. This one still plays, and it
-          works for focus or rest. DialedIn just cannot show its songs here.
+          works for focus or rest. dialedin just cannot show its songs here.
         </p>
       {/if}
       {#if tracks}

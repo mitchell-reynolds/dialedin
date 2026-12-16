@@ -1,4 +1,4 @@
-//! Turning a stack into a timeline.
+//! Turning a schedule into a timeline.
 //!
 //! Without a finish time each block simply runs for its nominal length from the
 //! moment it starts, so a session drifts a little long (songs are allowed to
@@ -6,7 +6,7 @@
 //! are rescaled every time a block starts, so the drift is absorbed and the
 //! last block ends exactly on the anchor.
 
-use crate::model::{PhaseKind, PlayOrder, Source, StackPlan};
+use crate::model::{PhaseKind, PlayOrder, SchedulePlan, Source};
 use serde::Serialize;
 
 /// Blocks are never squeezed or stretched beyond these factors. Outside this
@@ -17,12 +17,12 @@ pub const SCALE_MAX: f64 = 1.5;
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PhaseSpec {
     pub index: usize,
-    /// Which stack entry this block came from.
+    /// Which schedule entry this block came from.
     pub entry: usize,
     /// Which repeat of that entry (0-based).
     pub round: u32,
-    pub split_id: String,
-    pub split_name: String,
+    pub pomo_id: String,
+    pub pomo_name: String,
     pub kind: PhaseKind,
     pub nominal_ms: i64,
     pub source: Source,
@@ -30,12 +30,12 @@ pub struct PhaseSpec {
 }
 
 /// Expand a plan into its ordered blocks. Sides without music or with zero
-/// length are skipped (a split may have no rest).
-pub fn expand(plan: &StackPlan) -> Vec<PhaseSpec> {
+/// length are skipped (a pomo may have no rest).
+pub fn expand(plan: &SchedulePlan) -> Vec<PhaseSpec> {
     let mut out = Vec::new();
     for (entry, e) in plan.entries.iter().enumerate() {
         for round in 0..e.repeat {
-            for (kind, side) in [(PhaseKind::Focus, &e.split.focus), (PhaseKind::Rest, &e.split.rest)] {
+            for (kind, side) in [(PhaseKind::Focus, &e.pomo.focus), (PhaseKind::Rest, &e.pomo.rest)] {
                 let Some(source) = side.source.clone() else { continue };
                 if side.secs == 0 {
                     continue;
@@ -44,8 +44,8 @@ pub fn expand(plan: &StackPlan) -> Vec<PhaseSpec> {
                     index: out.len(),
                     entry,
                     round,
-                    split_id: e.split.id.clone(),
-                    split_name: e.split.name.clone(),
+                    pomo_id: e.pomo.id.clone(),
+                    pomo_name: e.pomo.name.clone(),
                     kind,
                     nominal_ms: side.secs as i64 * 1000,
                     source,
@@ -106,7 +106,7 @@ pub fn project_later(cur_end_ms: i64, later_nominal_ms: &[i64], anchor_ms: Optio
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PreviewBlock {
     pub kind: PhaseKind,
-    pub split_name: String,
+    pub pomo_name: String,
     pub entry: usize,
     pub start_ms: i64,
     pub end_ms: i64,
@@ -121,13 +121,13 @@ pub struct Preview {
     pub nominal_ms: i64,
     /// 1.0 unless a finish time rescales the blocks.
     pub scale: f64,
-    /// False when the stack cannot be scaled enough to meet the finish time;
+    /// False when the schedule cannot be scaled enough to meet the finish time;
     /// the session will then stop at the finish time wherever it is.
     pub fits: bool,
 }
 
 /// What the timeline would look like if the plan started at `now_ms`.
-pub fn preview(plan: &StackPlan, now_ms: i64) -> Preview {
+pub fn preview(plan: &SchedulePlan, now_ms: i64) -> Preview {
     let phases = expand(plan);
     let nominal: Vec<i64> = phases.iter().map(|p| p.nominal_ms).collect();
     let total: i64 = nominal.iter().sum();
@@ -144,7 +144,7 @@ pub fn preview(plan: &StackPlan, now_ms: i64) -> Preview {
         .zip(times.iter())
         .map(|(p, (s, e))| PreviewBlock {
             kind: p.kind,
-            split_name: p.split_name.clone(),
+            pomo_name: p.pomo_name.clone(),
             entry: p.entry,
             start_ms: *s,
             end_ms: *e,
@@ -158,12 +158,12 @@ pub fn preview(plan: &StackPlan, now_ms: i64) -> Preview {
     Preview { blocks, start_ms: now_ms, end_ms, nominal_ms: total, scale, fits }
 }
 
-/// How many repeats of a split best fill `avail_ms`, and the scale it implies.
-pub fn suggest_repeat(avail_ms: i64, split_ms: i64) -> (u32, f64) {
-    if split_ms <= 0 || avail_ms <= 0 {
+/// How many repeats of a pomo best fill `avail_ms`, and the scale it implies.
+pub fn suggest_repeat(avail_ms: i64, pomo_ms: i64) -> (u32, f64) {
+    if pomo_ms <= 0 || avail_ms <= 0 {
         return (1, 1.0);
     }
-    let ratio = avail_ms as f64 / split_ms as f64;
+    let ratio = avail_ms as f64 / pomo_ms as f64;
     let lo = (ratio.floor() as u32).max(1);
     let hi = lo + 1;
     let dist = |n: u32| (ratio / n as f64).ln().abs();
@@ -174,7 +174,7 @@ pub fn suggest_repeat(avail_ms: i64, split_ms: i64) -> (u32, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Side, Split, StackEntry};
+    use crate::model::{Pomo, ScheduleEntry, Side};
 
     const MIN: i64 = 60_000;
 
@@ -189,20 +189,21 @@ mod tests {
         }
     }
 
-    fn split(name: &str, focus_min: u32, rest_min: u32) -> Split {
-        Split {
+    fn pomo(name: &str, focus_min: u32, rest_min: u32) -> Pomo {
+        Pomo {
             id: name.into(),
             name: name.into(),
+            description: String::new(),
             focus: Side { secs: focus_min * 60, source: Some(src("f")), order: PlayOrder::Shuffle },
             rest: Side { secs: rest_min * 60, source: Some(src("r")), order: PlayOrder::Shuffle },
         }
     }
 
-    fn plan(entries: &[(&str, u32, u32, u32)], finish: Option<i64>) -> StackPlan {
-        StackPlan {
+    fn plan(entries: &[(&str, u32, u32, u32)], finish: Option<i64>) -> SchedulePlan {
+        SchedulePlan {
             entries: entries
                 .iter()
-                .map(|(n, f, r, rep)| StackEntry { split: split(n, *f, *r), repeat: *rep })
+                .map(|(n, f, r, rep)| ScheduleEntry { pomo: pomo(n, *f, *r), repeat: *rep })
                 .collect(),
             finish_at_ms: finish,
         }
@@ -268,7 +269,7 @@ mod tests {
 
     #[test]
     fn impossible_fit_is_reported_and_clamped() {
-        // 3 h stack, 1 h available: cannot squeeze below 50%.
+        // 3 h schedule, 1 h available: cannot squeeze below 50%.
         let p = plan(&[("metal", 45, 15, 3)], Some(60 * MIN));
         let pv = preview(&p, 0);
         assert!(!pv.fits);
@@ -279,13 +280,13 @@ mod tests {
 
     #[test]
     fn suggest_repeat_picks_the_least_distortion() {
-        // 173 min of 60-min splits: 3 repeats at 96%.
+        // 173 min of 60-min pomos: 3 repeats at 96%.
         let (n, s) = suggest_repeat(173 * MIN, 60 * MIN);
         assert_eq!(n, 3);
         assert!((s - 173.0 / 180.0).abs() < 1e-9);
         // 150 min: 3 at 83% beats 2 at 125%.
         assert_eq!(suggest_repeat(150 * MIN, 60 * MIN).0, 3);
-        // 40 min: one short split.
+        // 40 min: one short pomo.
         assert_eq!(suggest_repeat(40 * MIN, 60 * MIN).0, 1);
     }
 }

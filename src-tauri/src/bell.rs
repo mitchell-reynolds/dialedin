@@ -1,4 +1,4 @@
-//! The end-of-stack bell, played with whatever the system already has.
+//! The end-of-schedule bell, played with whatever the system already has.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
