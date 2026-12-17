@@ -26,12 +26,19 @@
   <h2>Pomo = Focus Block + Recharge Block</h2>
   <p>When each Block has its own distinct sound, you know what to do when the music changes</p>
 
-  <h2>Day = Pomo⁺</h2>
+  <h2>Schedule = Pomo⁺</h2>
   <p>
-    Pomodoros should work around your Day so you can be optimally productive. Your Day is a set number of Pomos that will end
-    either when: you complete all your Pomos; or, you specify your ending time
+    Pomodoros should work around your Schedule so you can be optimally productive. A Schedule is a saved set of Pomos, eg one
+    for Mondays. Editing a Schedule changes only that Schedule, until you press Start schedule
   </p>
-  <p>At the very end of your Day, the music will gradually fade and an optional bell will ring</p>
+
+  <h2>Session</h2>
+  <p>
+    Your Session is what runs now: a Schedule you started, or Pomos you put together on the Session page. Drag a Pomo or a
+    Schedule from the left onto it to add more. Starting a Schedule replaces your Session. A Session will end either when:
+    you complete all your Pomos; or, you specify your ending time
+  </p>
+  <p>At the very end of your Session, the music will gradually fade and an optional bell will ring</p>
 
   <h2>Timer & Sound</h2>
   <p>The Timer keeps going even if you pause your music. You’ll also see a Timer of your current active Block in your menu bar</p>

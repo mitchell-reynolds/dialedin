@@ -1,5 +1,38 @@
 # dialedin 1.0.0: save points and plan
 
+## Save point 2026-12-17, Session and Schedules
+
+On branch `claude/wonderful-edison-zk9l8x`, in one pull request. Nothing is running.
+
+### Built
+
+- **Day is now Schedule.** The sidebar has Session and Spotify at the top, then Schedules and Pomos. Each folds away and shows its newest 3; Show more opens a page with all of them. Both list pages are one component (`Shelf.svelte`), and every list row is one (`Row.svelte`). In the core, `day.rs` is `timeline.rs`, `DayPlan` is `SessionPlan`, and the calls are `schedules.*` and `draft.*`. Files saved with `days` and `day` still load.
+- **Two flows, one page.** The Session page and a schedule's page are one builder (`Builder.svelte`): the two figures, the pomo bar, the newest 3 schedules and pomos to add, the name, and the start button in the corner. A schedule's page saves its changes as they happen and changes nothing else. Start schedule copies the schedule into the session. The Session page keeps what is being put together while other pages are open, and on disk.
+- **Starting over a session.** When a session runs, or the Session page has pomos that were never saved, Start schedule asks in place: "This replaces your current session." with Cancel and Start new session.
+- **Drag and drop.** Sidebar rows have no plus buttons now. Drag a pomo or a schedule from the sidebar, or from a list on a page, onto the Session page, the Session item in the sidebar, or a schedule's page: its pomos go at the end. Pointer events, not HTML drag and drop, so the Mac web view behaves the same.
+- **Running session.** The second figure reads `25:00`. Both figures are 10 to 15% smaller. The queue shows the next 5 songs, sized to fit the smallest window.
+- **How it works** says "Schedule = Pomo⁺" and has a Session part. README pictures are new.
+- **The e2e drag failure** (item 1 of the save point below): a screenshot taken mid-drag moved the pointer in headless Chrome, so the pomo was let go somewhere else. The test now moves back before letting go.
+- **A race:** a change on the Session page made while "Save schedule" was on its way was thrown away when the answer came back. Fixed.
+
+### Checked
+
+- Pass: `cargo fmt`, `cargo clippy -D warnings`, `cargo test -p dialedin-core` (51 unit tests, 29 session tests), `npm run check`, `npm run build`, `npm run e2e` (rewritten for sessions, schedules, the list pages, dragging from the sidebar, the confirm, `MM:00` and the 5-song queue).
+- Not run: `cargo check` of the Mac shell (no GTK in this container; only two comments changed there), anything against real Spotify.
+
+### Choices made while building (say so if you want them otherwise)
+
+- The plus next to Schedules opens the Session page, where schedules are put together. It does not make an empty schedule.
+- A schedule's page has no Save button: it saves as you go. On the Session page, Save schedule updates the schedule it was started from or last saved as; otherwise it makes a new one.
+- Start schedule asks only when something would be lost: a running session, or Session page pomos that were never saved.
+- The lists on the Session page show the 3 newest and open in place with Show all.
+- On the list pages every row has Add to session, and schedules also have Start schedule.
+
+### Still to do
+
+1. On the Mac: drag from the sidebar in the app window, and check the smaller figures at your usual window size.
+2. Items 2 to 6 of the save point below.
+
 ## Save point 2026-12-17
 
 Stopped to save usage. The work is on branch `claude/determined-franklin-j1nmkl`, in one pull request. Nothing is running.

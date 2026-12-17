@@ -7,16 +7,17 @@
 ## What it does
 
 - **Pomos.** A pomo is a Focus Block & a Recharge Block, each with its own playlist, album, artist, or Liked Songs. Save up to 10: metal 45/15, neoclassical 25/5, whatever fits the work.
-- **Days.** A day is a row of pomos. Drag them into order, or drag one down to delete it, also while the day runs. Save up to 10 days, eg one for Mondays. When you change a pomo, every day that uses it changes too.
+- **Schedules.** A schedule is a saved row of pomos, eg one for Mondays. Save up to 10. Each has its own page: change it there, & nothing else changes until you press Start schedule. When you change a pomo, every schedule that uses it changes too.
+- **Sessions.** The session is what runs now: a schedule you started, or pomos you put together on the Session page, which keeps them while you look at other pages. Drag pomos into order, or drag one down to delete it, also while the session runs. Drag a pomo or a schedule from the sidebar onto the session to add it.
 - **Song-aware timing.** A block never chops a song at a random second. It ends on a song boundary inside a tolerance window, usually a little over. Skip as many songs as you want; the block still lands in the window.
 - **Locked focus.** During a Focus Block you can play, pause & skip, but the music of every block is locked in. During a Recharge Block you can change the music of that block & all later ones.
 - **An ending time.** Have a call at 17:00? Set it. The remaining blocks rescale so the last one ends exactly then: the music fades out over a couple of minutes, then one soft bell.
 - **A small Spotify browser.** Library, search, playlists, albums, artists, a device picker, & transport controls, so the Spotify window can stay hidden.
 - **Menu bar timer.** The whole minutes left in the block, eg `24m`.
 
-| Setting up a day | Recharge Block | New pomo |
+| Setting up a session | Recharge Block | New pomo |
 | --- | --- | --- |
-| ![Setting up a day](docs/screenshots/day.png) | ![Recharge Block](docs/screenshots/recharge.png) | ![New Pomo page](docs/screenshots/pomo.png) |
+| ![Setting up a session](docs/screenshots/session.png) | ![Recharge Block](docs/screenshots/recharge.png) | ![New Pomo page](docs/screenshots/pomo.png) |
 
 ## How a block ends
 
@@ -48,8 +49,8 @@ Running over is cheap & ending early costs double, so "one more song" usually wi
 | --- | --- |
 | **Pomo** | A Focus Block plus a Recharge Block. Written like a time signature, 45 over 15. |
 | **Focus music** / **Recharge sounds** | What each of the two blocks plays. |
-| **Day** | One or more pomos in a row. It ends when they are done, or at the time you set. |
-| **Session** | In the code: a day while it is running. |
+| **Schedule** | A saved row of pomos. Starting it makes it the session. |
+| **Session** | The pomos that run now, or are being put together on the Session page. It ends when they are done, or at the time you set. |
 
 ## Presets
 
@@ -112,9 +113,9 @@ Sign-in uses OAuth with PKCE. There is no client secret, dialedin never sees you
 │  src-tauri: window, menu bar, bell              ~250 lines    │
 │        │                                                      │
 │  dialedin-core (Rust, no UI dependencies)                     │
-│    engine    one async task that runs the day                 │
+│    engine    one async task that runs the session             │
 │    landing   where a block ends (pure)                        │
-│    day       pomos -> timeline, optional ending time (pure)   │
+│    timeline  pomos -> blocks, optional ending time (pure)     │
 │    spotify   API trait, HTTP client, PKCE, simulator          │
 └────────────────────────────┬──────────────────────────────────┘
                              │ Spotify Web API (HTTPS)
@@ -126,7 +127,7 @@ A few decisions worth knowing about:
 
 - **dialedin controls Spotify, it does not replace it.** It uses only the official Web API & Spotify Connect. The Web Playback SDK needs DRM support that macOS webviews do not have, & unofficial clients (librespot) sit outside Spotify's terms. The Spotify app plays the audio; dialedin can launch it hidden.
 - **Spotify drives, dialedin lands.** Each block plays its playlist as a normal Spotify context, so shuffle, repeat, & skipping work from any device or media key. The engine polls gently (every 5 s, plus once right after each predicted song end) & intervenes only at the end of a block.
-- **Everything is testable without Spotify.** The engine talks to a trait. A simulated Spotify implements it, with a play queue, shuffle, devices, & a clock that tests can fast-forward. Whole multi-hour days run in milliseconds in `cargo test`.
+- **Everything is testable without Spotify.** The engine talks to a trait. A simulated Spotify implements it, with a play queue, shuffle, devices, & a clock that tests can fast-forward. Whole multi-hour sessions run in milliseconds in `cargo test`.
 - **The shell is thin.** The UI calls one command & listens to one event stream. The same core runs behind a small HTTP server so the interface can be developed & checked in a browser.
 
 The longer write-up, including what changed in Spotify's API in 2026 & how dialedin works around it, is in [docs/DESIGN.md](docs/DESIGN.md).
@@ -143,13 +144,13 @@ npm run tauri dev
 npm run build && npm run demo        # then open http://127.0.0.1:4747
 
 # Tests
-cargo test -p dialedin-core             # engine, landing, days, auth, API mapping
+cargo test -p dialedin-core             # engine, landing, schedules, auth, API mapping
 ./scripts/build.test.sh              # the build script, against fake tools
 npm run check                        # Svelte & TypeScript
 npm run build && cargo build -p dialedin-devserver && npm run e2e
 ```
 
-`npm run e2e` drives the real UI in Chrome through a whole day (make pomos, drag them into order, skip songs, try to break the focus lock, swap recharge sounds, run to the bell) & saves screenshots to `e2e/out`.
+`npm run e2e` drives the real UI in Chrome through a whole session (make pomos, save & start schedules, drag them into order & onto the session, skip songs, try to break the focus lock, swap recharge sounds, run to the bell) & saves screenshots to `e2e/out`.
 
 The version number is written in one place, `[workspace.package]` in [`Cargo.toml`](Cargo.toml). Settings, the About window & the packaged app read it from there.
 

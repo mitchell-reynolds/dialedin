@@ -11,19 +11,23 @@
 </script>
 
 <script lang="ts">
-  // The day as a row of pomos, each a focus part and a recharge part. What is
-  // still to come is bright, what is over is faint. Click a part to pick it.
-  // Hold a pomo to lift it: sideways moves it, well below the bar deletes it.
+  // A session or a schedule as a row of pomos, each a focus part and a
+  // recharge part. What is still to come is bright, what is over is faint.
+  // Click a part to pick it. Hold a pomo to lift it: sideways moves it, well
+  // below the bar deletes it.
   import { tick } from "svelte";
 
   let {
     items,
+    label,
     hint = "",
     onpick,
     onmove,
     onremove,
   }: {
     items: Item[];
+    /** What the bar is, for screen readers: "Session" or "Schedule". */
+    label: string;
     hint?: string;
     onpick?: (at: number, block: number) => void;
     /** `to` counts only the pomos that have not started. */
@@ -146,7 +150,7 @@
   }
 </script>
 
-<div class="bar" class:sorting={lift} style:gap="{GAP}px" bind:this={bar} role="group" aria-label="Your Day" onclickcapture={click}>
+<div class="bar" class:sorting={lift} style:gap="{GAP}px" bind:this={bar} role="group" aria-label={label} onclickcapture={click}>
   {#each items as item, at (item.key)}
     {@const held = lift?.at === at ? lift : null}
     <div

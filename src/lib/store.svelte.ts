@@ -7,12 +7,12 @@ import type {
   AlbumSummary,
   AppEvent,
   ArtistSummary,
-  Day,
-  DayPlan,
   PhaseKind,
   PlaylistSummary,
   Pomo,
   Route,
+  Schedule,
+  SessionPlan,
   Snapshot,
   Source,
   Status,
@@ -24,20 +24,48 @@ export interface Toast {
   message: string;
 }
 
-/** Choosing music for a side of the pomo being edited, or for block `index` of the running day. */
+/** Choosing music for a side of the pomo being edited, or for block `index` of the running session. */
 export type Picking = { side: PhaseKind } & ({ target: "editor" } | { target: "session"; index: number });
+
+/**
+ * Pomos being put together, on one of two pages that look the same. The
+ * Session page keeps its own until they run, also while other pages are open.
+ * A saved schedule's page changes that schedule, and nothing else, until its
+ * Start button copies it into the session.
+ */
+export interface Setup {
+  kind: "session" | "schedule";
+  /** On the Session page: the schedule it was saved as or started from, if any. */
+  schedule: Schedule;
+  /** When the session has to end, "HH:MM", or empty. */
+  endsAt: string;
+}
 
 export interface Editor {
   /** Without an id until it is saved. */
   pomo: Pomo;
-  /** Put the pomo at the end of the day once it is saved. */
-  forDay: boolean;
+  /** Where the pomo goes once it is saved: the session, the open schedule, or nowhere. */
+  into: Setup["kind"] | null;
+  /** The page to go back to. */
+  from: Route;
 }
 
-/** How many pomos, and how many days, can be saved. The core enforces it. */
+/** A saved pomo or schedule, as something to add to a session or a schedule. */
+export interface Ref {
+  kind: "pomo" | "schedule";
+  id: string;
+  name: string;
+}
+
+export const refOf = {
+  pomo: (p: Pomo): Ref => ({ kind: "pomo", id: p.id, name: p.name }),
+  schedule: (s: Schedule): Ref => ({ kind: "schedule", id: s.id, name: s.name }),
+};
+
+/** How many pomos, and how many schedules, can be saved. The core enforces it. */
 export const MAX_SAVED = 10;
 
-function blankDay(): Day {
+function blankSchedule(): Schedule {
   return { id: "", name: "", pomos: [] };
 }
 
@@ -48,13 +76,14 @@ export const app = $state({
   snap: null as Snapshot | null,
   /** Engine clock in epoch millis, refreshed a few times per second. */
   now: Date.now(),
-  route: { name: "home" } as Route,
+  route: { name: "session" } as Route,
   trail: [] as Route[],
+  /** Newest first, as the core keeps them. */
   pomos: [] as Pomo[],
-  days: [] as Day[],
-  /** The day on the setup page, and the time it has to end ("HH:MM", or empty). */
-  day: blankDay(),
-  endsAt: "",
+  schedules: [] as Schedule[],
+  draft: { kind: "session", schedule: blankSchedule(), endsAt: "" } as Setup,
+  /** The schedule whose page is open, or was last. */
+  open: null as Setup | null,
   editor: null as Editor | null,
   picking: null as Picking | null,
   toasts: [] as Toast[],
@@ -65,7 +94,9 @@ export const app = $state({
 let snapAt = performance.now();
 let toastId = 0;
 let ticker: ReturnType<typeof setInterval> | undefined;
-let saveDayTimer: ReturnType<typeof setTimeout> | undefined;
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+/** Schedules with a change on its way to the core, by id. */
+const saving = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** The engine's clock, extrapolated from the last snapshot. */
 export function engineNow(): number {
@@ -97,7 +128,7 @@ function onEvent(e: AppEvent) {
         takeSnapshot(null);
       } else if (was !== "connected") {
         if (!e.status.settings.tutorial_seen) app.help = true;
-        goHome();
+        goSession();
       }
       break;
     }
@@ -120,9 +151,9 @@ export async function init() {
     app.status = await rpc<Status>("app.status");
     takeSnapshot(await rpc<Snapshot | null>("app.snapshot"));
     app.pomos = await rpc<Pomo[]>("pomos.list");
-    const known = (d: Day) => ({ ...d, pomos: d.pomos.filter((id) => app.pomos.some((p) => p.id === id)) });
-    app.days = (await rpc<Day[]>("days.list")).map(known);
-    app.day = known(await rpc<Day>("day.get"));
+    const known = (s: Schedule) => ({ ...s, pomos: s.pomos.filter((id) => app.pomos.some((p) => p.id === id)) });
+    app.schedules = (await rpc<Schedule[]>("schedules.list")).map(known);
+    app.draft.schedule = known(await rpc<Schedule>("draft.get"));
     if (app.status.connection === "connected" && !app.status.settings.tutorial_seen) app.help = true;
   } catch {
     app.offline = true;
@@ -186,13 +217,16 @@ export function go(route: Route) {
   show(route);
 }
 
+/** The page before this one, skipping this one and an editor that was closed. */
 export function back() {
-  show(app.trail.pop() ?? { name: "home" });
+  let to = app.trail.pop();
+  while (to && (sameRoute(to, app.route) || (to.name === "editor" && !app.editor))) to = app.trail.pop();
+  show(to ?? { name: "session" });
 }
 
-export function goHome() {
+export function goSession() {
   app.trail = [];
-  show({ name: "home" });
+  show({ name: "session" });
 }
 
 // ---- Things derived from the snapshot ----
@@ -205,7 +239,7 @@ export function playback() {
   return app.snap?.playback ?? null;
 }
 
-/** The day that is running, if one is. */
+/** The session that is running, if one is. */
 export function live() {
   const s = session();
   return s && s.status !== "done" ? s : null;
@@ -297,8 +331,8 @@ export async function learnName(uri: string) {
 
 // ---- Pomos ----
 
-/** Open a pomo, or a new one. */
-export function editPomo(pomo?: Pomo, forDay = false) {
+/** Open a pomo, or a new one that goes `into` the session or the open schedule once saved. */
+export function editPomo(pomo?: Pomo, into: Editor["into"] = null) {
   const blank: Pomo = {
     id: "",
     name: "",
@@ -306,13 +340,15 @@ export function editPomo(pomo?: Pomo, forDay = false) {
     focus: { secs: 45 * 60, source: null, order: "shuffle" },
     recharge: { secs: 15 * 60, source: null, order: "shuffle" },
   };
-  app.editor = { pomo: pomo ? ($state.snapshot(pomo) as Pomo) : blank, forDay };
+  const from = app.route.name === "editor" ? app.editor?.from : ($state.snapshot(app.route) as Route);
+  app.editor = { pomo: pomo ? ($state.snapshot(pomo) as Pomo) : blank, into, from: from ?? { name: "session" } };
   go({ name: "editor" });
 }
 
 export function closeEditor() {
+  const from = app.editor?.from ?? { name: "session" };
   app.editor = null;
-  goHome();
+  show(from);
 }
 
 export async function saveEditor() {
@@ -326,11 +362,12 @@ export async function saveEditor() {
   const firstEver = app.pomos.length === 0;
   putFirst(app.pomos, saved);
   closeEditor();
-  if (ed.forDay || firstEver) await addToDay(saved);
+  if (ed.into === "schedule" && app.open) addTo(app.open, refOf.pomo(saved));
+  else if (ed.into === "session" || firstEver) await addToSession(refOf.pomo(saved));
   else toast("info", `Saved "${saved.name}".`);
 }
 
-/** Show a saved pomo or day: in place, or at the top if it is new. */
+/** Show a saved pomo or schedule: in place, or at the top if it is new. */
 function putFirst<T extends { id: string }>(list: T[], item: T) {
   const i = list.findIndex((x) => x.id === item.id);
   if (i >= 0) list[i] = item;
@@ -340,78 +377,138 @@ function putFirst<T extends { id: string }>(list: T[], item: T) {
 export async function deletePomo(id: string) {
   if ((await call("pomos.delete", { id })) === undefined) return;
   app.pomos = app.pomos.filter((s) => s.id !== id);
-  for (const day of [app.day, ...app.days]) day.pomos = day.pomos.filter((p) => p !== id);
+  for (const s of [app.draft.schedule, app.open?.schedule, ...app.schedules]) {
+    if (s) s.pomos = s.pomos.filter((p) => p !== id);
+  }
 }
 
-// ---- Days ----
+// ---- Putting pomos together: the Session page and a schedule's page ----
 
-/** The setup page's day with its pomos filled in. */
-export function dayPomos(): Pomo[] {
-  return app.day.pomos.flatMap((id) => app.pomos.find((p) => p.id === id) ?? []);
+/** A schedule's pomos, filled in. */
+export function pomosOf(schedule: Schedule): Pomo[] {
+  return schedule.pomos.flatMap((id) => app.pomos.find((p) => p.id === id) ?? []);
 }
 
-function keepDay() {
-  clearTimeout(saveDayTimer);
-  saveDayTimer = setTimeout(() => void call("day.set", { day: $state.snapshot(app.day) }, true), 300);
+/** The pomos a saved pomo or schedule adds. */
+function idsOf(ref: Ref): string[] {
+  if (ref.kind === "pomo") return app.pomos.some((p) => p.id === ref.id) ? [ref.id] : [];
+  return pomosOf(app.schedules.find((s) => s.id === ref.id) ?? blankSchedule()).map((p) => p.id);
 }
 
-/** Put a saved day, or an empty one, on the setup page. */
-export function openDay(day: Day = blankDay()) {
-  if (live()) return toast("info", "A day is running. End it to open another.");
-  if (session()) void call("session.dismiss");
-  app.day = $state.snapshot(day) as Day;
-  app.endsAt = "";
-  keepDay();
-  goHome();
+/** Keep a change: the Session page's pomos on disk, a schedule in the saved list. */
+function keep(setup: Setup) {
+  if (setup.kind === "session") {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => void call("draft.set", { draft: $state.snapshot(app.draft.schedule) }, true), 300);
+    return;
+  }
+  const schedule = { ...($state.snapshot(setup.schedule) as Schedule), name: setup.schedule.name.trim() };
+  // A schedule keeps its old name while the field is empty.
+  if (!schedule.name) return;
+  putFirst(app.schedules, schedule);
+  clearTimeout(saving.get(schedule.id));
+  saving.set(
+    schedule.id,
+    setTimeout(() => {
+      saving.delete(schedule.id);
+      void call("schedules.save", { schedule });
+    }, 300),
+  );
 }
 
-export function nameDay(name: string) {
-  app.day.name = name;
-  keepDay();
+/** Add a saved pomo, or a schedule's pomos, at the end. */
+export function addTo(setup: Setup, ref: Ref) {
+  setup.schedule.pomos.push(...idsOf(ref));
+  keep(setup);
 }
 
-/** Whether the setup page's day differs from the saved one, or was never saved. */
-export function dayChanged(): boolean {
-  const saved = app.days.find((d) => d.id === app.day.id);
-  return !saved || saved.name !== app.day.name.trim() || saved.pomos.join() !== app.day.pomos.join();
+/** Move pomo `at`, or drop it when `to` is null. */
+export function rearrange(setup: Setup, at: number, to: number | null) {
+  const [id] = setup.schedule.pomos.splice(at, 1);
+  if (to != null) setup.schedule.pomos.splice(to, 0, id);
+  keep(setup);
 }
 
-export async function saveDay() {
-  const saved = await call<Day>("days.save", { day: { ...$state.snapshot(app.day), name: app.day.name.trim() } });
+export function rename(setup: Setup, name: string) {
+  setup.schedule.name = name;
+  keep(setup);
+}
+
+/** Put a schedule's saved name back in its field, if the field was left empty. */
+export function settleName(setup: Setup) {
+  const saved = app.schedules.find((s) => s.id === setup.schedule.id);
+  if (setup.kind === "schedule" && saved && !setup.schedule.name.trim()) setup.schedule.name = saved.name;
+}
+
+/** Whether the Session page's pomos differ from the schedule they came from, or never were one. */
+export function draftChanged(): boolean {
+  const d = app.draft.schedule;
+  const saved = app.schedules.find((s) => s.id === d.id);
+  return !saved || saved.name !== d.name.trim() || saved.pomos.join() !== d.pomos.join();
+}
+
+/** Save the Session page's pomos as a schedule: the one they came from, or a new one. */
+export async function saveDraft() {
+  const d = app.draft.schedule;
+  const saved = await call<Schedule>("schedules.save", { schedule: { ...$state.snapshot(d), name: d.name.trim() } });
   if (!saved) return;
-  putFirst(app.days, saved);
-  app.day = structuredClone(saved);
-  keepDay();
+  putFirst(app.schedules, saved);
+  // A change made while it was on its way stays, as a change.
+  if (app.draft.schedule === d) {
+    d.id = saved.id;
+    keep(app.draft);
+  }
+  if (app.open?.schedule.id === saved.id) app.open.schedule = structuredClone(saved);
   toast("info", `Saved "${saved.name}".`);
 }
 
-export async function deleteDay() {
-  const { id } = app.day;
-  if ((await call("days.delete", { id })) === undefined) return;
-  app.days = app.days.filter((d) => d.id !== id);
-  openDay();
+/** Empty the Session page. */
+export function clearDraft() {
+  app.draft.schedule = blankSchedule();
+  app.draft.endsAt = "";
+  keep(app.draft);
 }
 
-/** Add a pomo to the end: of the running day if there is one, else of the one being set up. */
-export async function addToDay(pomo: Pomo) {
-  if (live()) {
-    if ((await call("session.append", { pomos: [$state.snapshot(pomo)] })) === undefined) return;
-  } else {
-    app.day.pomos.push(pomo.id);
-    keepDay();
+/** Open a saved schedule's page. It keeps its changes from the last visit. */
+export function openSchedule(schedule: Schedule) {
+  if (app.open?.schedule.id !== schedule.id) {
+    app.open = { kind: "schedule", schedule: $state.snapshot(schedule) as Schedule, endsAt: "" };
   }
-  // On the setup page the bar shows it.
-  if (session() || app.route.name !== "home") toast("info", `Added "${pomo.name}" to your day.`);
+  go({ name: "schedule", id: schedule.id });
 }
 
-/** Move pomo `at` of the setup page's day, or drop it when `to` is null. */
-export function rearrangeDay(at: number, to: number | null) {
-  const [id] = app.day.pomos.splice(at, 1);
-  if (to != null) app.day.pomos.splice(to, 0, id);
-  keepDay();
+export async function deleteSchedule(id: string) {
+  // A change still on its way would save it again.
+  clearTimeout(saving.get(id));
+  saving.delete(id);
+  if ((await call("schedules.delete", { id })) === undefined) return;
+  app.schedules = app.schedules.filter((s) => s.id !== id);
+  if (app.draft.schedule.id === id) {
+    app.draft.schedule.id = "";
+    keep(app.draft);
+  }
+  if (app.open?.schedule.id === id) {
+    app.open = null;
+    if (app.route.name === "schedule") goSession();
+  }
 }
 
-/** The same for a pomo of the running day. `to` counts only the pomos that have not started. */
+/** Add to the end of the running session, or of the one on the Session page. */
+export async function addToSession(ref: Ref) {
+  const ids = idsOf(ref);
+  if (ids.length === 0) return;
+  if (live()) {
+    const pomos = ids.map((id) => $state.snapshot(app.pomos.find((p) => p.id === id)) as Pomo);
+    if ((await call("session.append", { pomos })) === undefined) return;
+  } else {
+    app.draft.schedule.pomos.push(...ids);
+    keep(app.draft);
+  }
+  // On the Session page the bar shows it.
+  if (session() || app.route.name !== "session") toast("info", `Added "${ref.name}" to your session.`);
+}
+
+/** The same for a pomo of the running session. `to` counts only the pomos that have not started. */
 export async function rearrangeSession(entry: number, to: number | null) {
   const s = live();
   if (!s) return;
@@ -426,18 +523,29 @@ export async function rearrangeSession(entry: number, to: number | null) {
   if (ok === undefined) takeSnapshot((await call<Snapshot | null>("app.snapshot", {}, true)) ?? null);
 }
 
-export function buildPlan(): DayPlan {
-  const pomos = dayPomos().map((p) => $state.snapshot(p) as Pomo);
-  return { pomos, finish_at_ms: nextClockTime(app.endsAt, app.now) };
+export function planOf(setup: Setup, now = app.now): SessionPlan {
+  const pomos = pomosOf(setup.schedule).map((p) => $state.snapshot(p) as Pomo);
+  return { pomos, finish_at_ms: nextClockTime(setup.endsAt, now) };
 }
 
-export async function startDay() {
+/** Whether starting a schedule throws a session away: one that runs, or pomos on the Session page that were never saved. */
+export function startReplaces(): boolean {
+  return !!live() || (app.draft.schedule.pomos.length > 0 && draftChanged());
+}
+
+/** Run the Session page's pomos, or a schedule. A schedule becomes the session, in place of any other. */
+export async function start(setup: Setup) {
   app.starting = true;
-  const ok = await call("session.start", { plan: buildPlan() });
+  const ok = await call("session.start", { plan: planOf(setup) });
   app.starting = false;
   if (ok === undefined) return;
-  app.endsAt = "";
-  goHome();
+  if (setup.kind === "schedule") {
+    app.draft.schedule = $state.snapshot(setup.schedule) as Schedule;
+    keep(app.draft);
+  }
+  setup.endsAt = "";
+  app.draft.endsAt = "";
+  goSession();
 }
 
 // ---- Picking music for a block ----
@@ -451,7 +559,7 @@ export function pickFor(picking: Picking) {
 }
 
 export function cancelPick() {
-  show(app.picking?.target === "editor" ? { name: "editor" } : { name: "home" });
+  show(app.picking?.target === "editor" ? { name: "editor" } : { name: "session" });
 }
 
 export async function choose(source: Source) {
@@ -462,7 +570,7 @@ export async function choose(source: Source) {
     show({ name: "editor" });
   } else {
     if ((await call("session.set_source", { index: p.index, source })) === undefined) return;
-    show({ name: "home" });
+    show({ name: "session" });
     toast("info", `That ${p.side === "focus" ? "Focus" : "Recharge"} Block now plays "${source.name}".`);
   }
 }

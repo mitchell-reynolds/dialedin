@@ -1,7 +1,9 @@
 <script lang="ts" generics="T extends { id: string }">
-  // A sidebar list that shows its first few items until asked for more, and
-  // folds away under its title.
+  // A sidebar list: its newest few items, folded away under its title, and a
+  // way to the page that has them all.
   import type { Snippet } from "svelte";
+  import { app, go } from "../lib/store.svelte";
+  import type { Route } from "../lib/types";
   import Icon from "./Icon.svelte";
 
   let {
@@ -10,35 +12,45 @@
     empty,
     newLabel,
     onnew,
+    all,
     row,
-  }: { title: string; items: T[]; empty: string; newLabel: string; onnew: () => void; row: Snippet<[T]> } = $props();
+  }: {
+    title: string;
+    items: T[];
+    empty: string;
+    newLabel: string;
+    onnew: () => void;
+    /** The page with every item. */
+    all: Route;
+    row: Snippet<[T]>;
+  } = $props();
 
   const TOP = 3;
   const key = $derived(`sidebar ${title}`);
   // svelte-ignore state_referenced_locally
-  let view = $state(localStorage.getItem(key) ?? "top");
+  let folded = $state(localStorage.getItem(key) === "folded");
 
-  function show(v: "folded" | "top" | "all") {
-    view = v;
-    localStorage.setItem(key, v);
+  function fold() {
+    folded = !folded;
+    localStorage.setItem(key, folded ? "folded" : "top");
   }
 </script>
 
 <section aria-label={title}>
   <header>
-    <button class="fold" aria-expanded={view !== "folded"} onclick={() => show(view === "folded" ? "top" : "folded")}>
-      {title}<Icon name={view === "folded" ? "right" : "down"} size={13} />
+    <button class="fold" aria-expanded={!folded} onclick={fold}>
+      {title}<Icon name={folded ? "right" : "down"} size={13} />
     </button>
     <button class="icon-btn" onclick={onnew} title={newLabel} aria-label={newLabel}><Icon name="plus" size={16} /></button>
   </header>
-  {#if view !== "folded"}
-    {#each view === "all" ? items : items.slice(0, TOP) as item (item.id)}
+  {#if !folded}
+    {#each items.slice(0, TOP) as item (item.id)}
       {@render row(item)}
     {:else}
       <p>{empty}</p>
     {/each}
     {#if items.length > TOP}
-      <button class="more" onclick={() => show(view === "all" ? "top" : "all")}>{view === "all" ? "Show less" : "Show more"}</button>
+      <button class="more" aria-current={app.route.name === all.name ? "page" : undefined} onclick={() => go(all)}>Show more</button>
     {/if}
   {/if}
 </section>
@@ -78,12 +90,14 @@
     opacity: 1;
   }
   .fold:hover,
-  .more:hover {
+  .more:hover,
+  .more[aria-current="page"] {
     color: var(--bone);
   }
   .more {
     height: 28px;
     padding: 0 10px;
+    border-radius: 8px;
     text-align: left;
   }
   p {

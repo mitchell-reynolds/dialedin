@@ -4,7 +4,7 @@ Why dialedin is built the way it is. Written Dec 2026.
 
 ## The brief
 
-A lightweight Mac app to keep open instead of Spotify: pick one playlist for focus & one to recharge, run them as Pomodoro-style blocks, line up several of those blocks to fill a day, & end on time with a fade & a bell. Blocks may run a little long so songs can finish. Skipping songs must not break the timing. Music is locked in while a Focus Block runs.
+A lightweight Mac app to keep open instead of Spotify: pick one playlist for focus & one to recharge, run them as Pomodoro-style blocks, line up several of those blocks to fill a session, & end on time with a fade & a bell. Blocks may run a little long so songs can finish. Skipping songs must not break the timing. Music is locked in while a Focus Block runs.
 
 ## Names
 
@@ -13,13 +13,13 @@ A lightweight Mac app to keep open instead of Spotify: pick one playlist for foc
 | The work block | **Focus Block** | The word everyone already uses. It plays **focus music**. |
 | The break block | **Recharge Block** | Says what the break is for. It plays **recharge sounds**. |
 | Focus + recharge pair | **Pomo** | Short for pomodoro, the technique it comes from. |
-| A run of pomos | **Day** | Pomos should fit around your day, not the other way round. |
-| A day that is running | **Session** | Only in the code. |
+| A saved run of pomos | **Schedule** | Pomos should fit around your schedule, not the other way round. |
+| The pomos that run now | **Session** | A started schedule, or pomos put together on the Session page. |
 | The app | **dialedin** | What focus feels like when it works. It is also what you do to a sound, & the timer ring in the icon is a dial. |
 
-A pomo is displayed like a time signature, focus minutes over recharge minutes, in a Didone face, the way time signatures are engraved. A day is a row of bars, one per pomo, split in two colors. The app icon is a half note whose head is a timer ring divided 45 to 15.
+A pomo is displayed like a time signature, focus minutes over recharge minutes, in a Didone face, the way time signatures are engraved. A session or a schedule is a row of bars, one per pomo, split in two colors. The app icon is a half note whose head is a timer ring divided 45 to 15.
 
-A day holds its pomos by id, not as copies, so changing a pomo changes every day it is in. A day that is already running keeps the pomos it started with.
+A schedule holds its pomos by id, not as copies, so changing a pomo changes every schedule it is in. Starting a schedule copies it into the session, so changing the schedule afterwards leaves the session alone, & a session that is already running keeps the pomos it started with.
 
 ## How playback works
 
@@ -68,9 +68,9 @@ A landing song is queued only in the last 60 s of the current song. If the perso
 
 ### Ending times
 
-Without an ending time, each block's target is its start plus its nominal length, & the day drifts a little long. With one ("day ends 17:00"), every time a block starts the remaining blocks are rescaled to fit the time left ([`day.rs`](../crates/dialedin-core/src/day.rs)). Drift from one block is spread over the others instead of accumulating, & the last block ends exactly on the anchor. The scale is clamped to 50% to 150%; beyond that the day simply stops at the anchor. Deleting a pomo moves the anchor earlier by its length, so the others keep theirs.
+Without an ending time, each block's target is its start plus its nominal length, & the session drifts a little long. With one ("ends 17:00"), every time a block starts the remaining blocks are rescaled to fit the time left ([`timeline.rs`](../crates/dialedin-core/src/timeline.rs)). Drift from one block is spread over the others instead of accumulating, & the last block ends exactly on the anchor. The scale is clamped to 50% to 150%; beyond that the session simply stops at the anchor. Deleting a pomo moves the anchor earlier by its length, so the others keep theirs.
 
-### Changing a running day
+### Changing a running session
 
 Pomos that have not started can be moved, deleted or added at any moment. Music is stricter: while a Focus Block runs, no block's music changes, & songs cannot be queued. While a Recharge Block runs, its own music & that of every later block can.
 
@@ -80,7 +80,7 @@ The last block ignores song boundaries. Its end is a time. The volume goes down 
 
 ### Things that go wrong
 
-- **No device**: starting a day opens the Spotify app in the background, waits for it to register, & retries.
+- **No device**: starting a session opens the Spotify app in the background, waits for it to register, & retries.
 - **Network or API failure at a boundary**: the block retries every 5 s; the session is never dropped.
 - **Paused, here or from outside the app**: only the music stops. The timer keeps going, & the next block still starts its music.
 - **The laptop sleeps**: all timing reads the wall clock, so an ending time is still right after waking.
@@ -91,7 +91,7 @@ The last block ignores song boundaries. Its end is a time. The volume goes down 
 
 `SpotifyApi` is a trait. `HttpSpotify` implements it over HTTPS; `Sim` implements it in memory with a play context, shuffle, repeat, an append-only queue, devices, volume, & playback that advances with an injected clock. The engine cannot tell them apart.
 
-- `cargo test -p dialedin-core`: the session tests run whole days on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, ending times, pauses, moved & deleted pomos, the focus lock, outages at a boundary, the fade & bell ordering.
+- `cargo test -p dialedin-core`: the session tests run whole sessions on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, ending times, pauses, moved & deleted pomos, the focus lock, outages at a boundary, the fade & bell ordering.
 - The HTTP layer is tested on recorded-shape JSON: the `item` vs `track` rename, null entries, missing fields, error mapping. PKCE is checked against the RFC 7636 test vector.
 - `npm run e2e`: the real UI in Chrome against the real engine & the simulator at 60x to 120x speed, start to bell.
 
@@ -99,9 +99,11 @@ What the simulator cannot prove is Spotify's real-world latency & quirks. Those 
 
 ## UI
 
-- **One main page.** Setting a day up & running it share a layout: the time now at the left, the time after it at the right, the pomos as a bar, a list below at the left & buttons at the right, the end of the day in the corner. Color says which block is which, so the numbers carry no labels.
+- **One layout.** The Session page, before & while it runs, & a schedule's own page share it: the time now at the left, the time after it at the right, the pomos as a bar, a list below at the left & buttons at the right, the end in the corner. Color says which block is which, so the numbers carry no labels.
+- **Separate flows.** A schedule's page changes only that schedule. The Session page keeps what is being put together while other pages are open. Start schedule replaces the session, & asks first in one line when that would end a running session or drop unsaved pomos.
+- **Drag to add.** Saved pomos & schedules in the sidebar have no add buttons; they are dragged onto the Session page, the Session item, or a schedule's page. The sidebar shows the newest three of each, & Show more opens a page with all of them, one template for both.
 - **The bar is the control.** Click a block to change it, hold a pomo to lift it, move it sideways to reorder, pull it down to delete. The same by keyboard: Alt with the arrow keys, & Delete.
-- **Two zones.** The app's own screens (day, pomo, settings) use warm near-blacks with bone text. The Spotify zone (library, search, player bar) sits on Spotify's canvas color `#121212` with their grays.
+- **Two zones.** The app's own screens (session, schedules, pomos, settings) use warm near-blacks with bone text. The Spotify zone (library, search, player bar) sits on Spotify's canvas color `#121212` with their grays.
 - **One selection style**: gray fill, thin bone outline.
 - **Two tones**: bone for focus, a pewter blue for recharge. The logo uses the same two. No other color.
 - **One loud element**: the numerals. Every length & countdown uses the timer's font, whatever its size.
@@ -112,11 +114,11 @@ What the simulator cannot prove is Spotify's real-world latency & quirks. Those 
 ```text
 crates/dialedin-core/        engine & everything testable (no UI dependencies)
   src/landing.rs             where a block ends (pure)
-  src/day.rs                 pomos -> timeline (pure)
-  src/engine.rs              the task that runs a day
+  src/timeline.rs            pomos -> timeline (pure)
+  src/engine.rs              the task that runs a session
   src/spotify/               trait, HTTP client, PKCE, simulator
   src/app.rs                 persistence & the JSON command surface
-  tests/session.rs           whole days in virtual time
+  tests/session.rs           whole sessions in virtual time
 crates/dialedin-devserver/   the core behind HTTP, for browsers & e2e
 src-tauri/                   macOS shell: window, menu bar, bell
 src/                         Svelte UI

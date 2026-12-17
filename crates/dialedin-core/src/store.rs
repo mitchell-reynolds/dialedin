@@ -1,8 +1,8 @@
-//! What dialedin remembers between launches: saved pomos and days, the day being
-//! set up, settings, the Spotify Client ID. Plain JSON in the app data folder.
+//! What dialedin remembers between launches: saved pomos and schedules, the
+//! session being put together, settings, the Spotify Client ID. Plain JSON in the app data folder.
 //! Tokens live in a separate file readable only by the user.
 
-use crate::model::{Day, Pomo, Preset, Settings};
+use crate::model::{Pomo, Preset, Schedule, Settings};
 use crate::spotify::auth::{DEFAULT_PORT, Tokens};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -19,10 +19,11 @@ pub struct AppData {
     /// The aliases, here and in `model`, are the names used before 1.0.
     #[serde(alias = "splits")]
     pub pomos: Vec<Pomo>,
-    pub days: Vec<Day>,
-    /// The day on the setup page, as the person left it.
-    #[serde(alias = "schedule", alias = "stack")]
-    pub day: Day,
+    #[serde(alias = "days")]
+    pub schedules: Vec<Schedule>,
+    /// The session on the Session page, as the person left it.
+    #[serde(alias = "day", alias = "schedule", alias = "stack")]
+    pub draft: Schedule,
     pub settings: Settings,
 }
 
@@ -33,8 +34,8 @@ impl Default for AppData {
             client_id: None,
             redirect_port: DEFAULT_PORT,
             pomos: Vec::new(),
-            days: Vec::new(),
-            day: Day::default(),
+            schedules: Vec::new(),
+            draft: Schedule::default(),
             settings: Settings::default(),
         }
     }
@@ -144,8 +145,8 @@ mod tests {
             focus: Side { secs: 2700, source: None, order: PlayOrder::Shuffle },
             recharge: Side { secs: 900, source: None, order: PlayOrder::InOrder },
         });
-        s.data.day.pomos = vec!["s1".into(); 3];
-        s.data.days.push(Day { id: "d1".into(), name: "Monday".into(), pomos: vec!["s1".into()] });
+        s.data.draft.pomos = vec!["s1".into(); 3];
+        s.data.schedules.push(Schedule { id: "d1".into(), name: "Monday".into(), pomos: vec!["s1".into()] });
         s.save().unwrap();
         assert_eq!(Store::load(&dir).data, s.data);
 
@@ -180,7 +181,7 @@ mod tests {
             "settings":{"wind_down_secs":60}}"#,
         );
         assert_eq!((data.pomos[0].name.as_str(), data.pomos[0].recharge.secs), ("Metal", 900));
-        assert_eq!(data.day.pomos, ["split_1"; 3]);
+        assert_eq!(data.draft.pomos, ["split_1"; 3]);
         assert_eq!(data.settings.wind_down_secs, 60);
         assert_eq!(data.settings.presets, Settings::default().presets);
     }
@@ -200,7 +201,7 @@ mod tests {
         };
         let data = upgrade(&old(r#"{"name":"Deep work","focus_min":75,"rest_min":33}"#));
         assert_eq!((data.pomos[0].description.as_str(), data.pomos[0].recharge.secs), ("d", 300));
-        assert_eq!(data.day.pomos, ["a", "a", "b", "a"]);
+        assert_eq!(data.draft.pomos, ["a", "a", "b", "a"]);
         assert!(!data.settings.bell && data.settings.tutorial_seen);
         let preset = |d: &AppData, i: usize| {
             let p = &d.settings.presets[i];
@@ -215,6 +216,18 @@ mod tests {
         let again =
             old(r#"{"name":"Deep work","focus_min":75,"rest_min":33}"#).replace(r#""version":1"#, r#""version":2"#);
         assert_eq!(preset(&upgrade(&again), 1), ("Deep work".into(), 75, 33));
+    }
+
+    #[test]
+    fn reads_files_with_days() {
+        let data = upgrade(
+            r#"{"version":2,"client_id":"x","redirect_port":8888,
+            "days":[{"id":"day_1","name":"Monday","pomos":["a","b"]}],
+            "day":{"id":"day_1","name":"Monday","pomos":["a","b","a"]}}"#,
+        );
+        assert_eq!((data.schedules[0].id.as_str(), data.schedules[0].name.as_str()), ("day_1", "Monday"));
+        assert_eq!(data.schedules[0].pomos, ["a", "b"]);
+        assert_eq!(data.draft.pomos, ["a", "b", "a"]);
     }
 
     #[test]

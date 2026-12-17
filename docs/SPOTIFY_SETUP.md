@@ -36,7 +36,7 @@ dialedin never modifies your library or playlists.
 
 Everything stays on your Mac, in `~/Library/Application Support/io.github.mitchell-reynolds.dialedin/`:
 
-- `dialedin.json`: your pomos & days, the day you are setting up, settings, & the Client ID.
+- `dialedin.json`: your pomos & schedules, the session you are putting together, settings, & the Client ID.
 - `auth.json`: the access & refresh tokens Spotify issued, readable only by your user account.
 
 **Disconnect** in Settings deletes `auth.json`. To revoke access on Spotify's side as well, remove the app under <https://www.spotify.com/account/apps/>.

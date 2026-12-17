@@ -49,6 +49,16 @@ function assert(cond, message) {
   console.log(`  ok  ${message}`);
 }
 
+/** Assert something that comes true soon: changes reach the engine a moment later. */
+async function eventually(fn, message, timeoutMs = 5_000) {
+  const t0 = Date.now();
+  while (!(await fn())) {
+    if (Date.now() - t0 > timeoutMs) throw new Error(`assertion failed: ${message}`);
+    await sleep(100);
+  }
+  console.log(`  ok  ${message}`);
+}
+
 let browser;
 let failed = false;
 try {
@@ -80,11 +90,13 @@ try {
   await shot("01-connect");
 
   // Shared steps. Nothing below may depend on how long it takes: blocks that are
-  // looked at for a while are long, and the buttons move the day on.
+  // looked at for a while are long, and the buttons move the session on.
   const main = page.locator("main");
   const aside = page.locator("aside");
-  const bar = page.getByRole("group", { name: "Your Day" });
-  const pomoAt = (i) => bar.locator(".pomo").nth(i);
+  const bar = page.getByRole("group", { name: "Session" });
+  const scheduleBar = page.getByRole("group", { name: "Schedule" });
+  const sessionItem = aside.getByRole("button", { name: "Session", exact: true });
+  const pomoAt = (i, inBar = bar) => inBar.locator(".pomo").nth(i);
   const names = (snap) => snap.session.phases.filter((p) => p.kind === "focus").map((p) => p.pomo_name);
 
   async function use(name) {
@@ -104,17 +116,35 @@ try {
   }
 
   /** Hold pomo `i`, pull it by dx, dy, let go. `during` runs while it is held. */
-  async function drag(i, dx, dy, during = async () => {}) {
-    const box = await pomoAt(i).boundingBox();
+  async function drag(i, dx, dy, during = async () => {}, inBar = bar) {
+    const box = await pomoAt(i, inBar).boundingBox();
     const [x, y] = [box.x + box.width / 4, box.y + box.height / 2];
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 4 });
     await page.mouse.move(x + dx, y + dy, { steps: 4 });
     await during();
+    // A screenshot taken meanwhile can move the pointer in headless Chrome.
+    await page.mouse.move(x + dx, y + dy);
     await page.mouse.up();
     await page.locator(".held").waitFor({ state: "detached" });
   }
+
+  /** Drag something from the sidebar and let go over `target`. */
+  async function carry(from, target, during = async () => {}) {
+    const a = await from.boundingBox();
+    const b = await target.boundingBox();
+    const [x, y] = [a.x + a.width / 3, a.y + a.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y + 10, { steps: 4 });
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+    await during();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.up();
+    await page.locator(".carried").waitFor({ state: "detached" });
+  }
+  const saved = (name) => aside.getByRole("button", { name: new RegExp(`^${name}`) });
 
   console.log("demo mode and the tutorial");
   await rpc("demo.start", { rate: RATE });
@@ -138,7 +168,7 @@ try {
   await aside.getByRole("button", { name: "Spotify" }).click();
   await page.getByLabel("Search Spotify").waitFor();
   assert((await page.getByText(/Choosing/).count()) === 0, "leaving the Spotify pages ends picking");
-  await aside.getByRole("button", { name: "Your Day" }).click();
+  await sessionItem.click();
 
   await main.getByRole("button", { name: "New pomo" }).click();
   await page.getByRole("button", { name: /Deep Work 90\/25/ }).click();
@@ -163,48 +193,95 @@ try {
   await main.getByRole("button", { name: "New pomo" }).click();
   await makePomo("Writing", /Maker mode/, "Ambient Drift", "Rainy Window Jazz");
   await main.getByRole("button", { name: /Email/ }).click();
-  assert((await bar.locator(".pomo").count()) === 4, "new pomos and clicked ones go to the end of the day");
+  assert((await bar.locator(".pomo").count()) === 4, "new pomos and clicked ones go to the end of the session");
 
-  console.log("set up a day");
-  await page.getByPlaceholder("Name this day").fill("Monday");
-  await page.getByRole("button", { name: "Save day" }).click();
-  await aside.getByRole("button", { name: "Monday" }).waitFor();
+  console.log("save the session as a schedule");
+  await page.getByPlaceholder("Name this schedule").fill("Monday");
+  await page.getByRole("button", { name: "Save schedule" }).click();
+  await saved("Monday").waitFor();
   const ids = Object.fromEntries((await rpc("pomos.list")).map((p) => [p.name, p.id]));
   const order = (...n) => n.map((x) => ids[x]).join();
-  const day = async () => (await rpc("days.list"))[0].pomos.join();
-  assert((await day()) === order("Iron Hours", "Email", "Writing", "Email"), "the day is saved in order");
+  const monday = async () => (await rpc("schedules.list")).find((s) => s.name === "Monday").pomos.join();
+  await eventually(async () => (await monday()) === order("Iron Hours", "Email", "Writing", "Email"), "the schedule is saved in order");
 
   const width = (await bar.boundingBox()).width;
   await drag(2, -width, 0);
   await drag(3, 0, 200, () => shot("07-drag-to-delete"));
-  await page.getByRole("button", { name: "Save day" }).click();
-  await sleep(300);
-  assert((await day()) === order("Writing", "Iron Hours", "Email"), "dragging reorders a day, and dragging down deletes");
+  await page.getByRole("button", { name: "Save schedule" }).click();
+  await eventually(async () => (await monday()) === order("Writing", "Iron Hours", "Email"), "dragging reorders a session, and dragging down deletes");
   await pomoAt(0).locator("button").first().focus();
   await page.keyboard.press("Alt+ArrowRight");
-  await page.getByRole("button", { name: "Save day" }).click();
-  await sleep(300);
-  assert((await day()) === order("Iron Hours", "Writing", "Email"), "the keyboard moves pomos too");
+  await page.getByRole("button", { name: "Save schedule" }).click();
+  await eventually(async () => (await monday()) === order("Iron Hours", "Writing", "Email"), "the keyboard moves pomos too");
 
-  await aside.getByTitle("Edit Email").click();
+  await saved("Email").click();
   await page.getByLabel("Recharge Block minutes").fill("10");
   await page.getByRole("button", { name: "Save pomo" }).click();
-  await aside.getByRole("button", { name: "New day" }).click();
-  await page.getByText("Click a pomo to add it to your day.").waitFor();
-  await aside.getByRole("button", { name: "Monday" }).click();
   await bar.waitFor();
-  assert((await bar.getByRole("button", { name: /Recharge, 10 minutes/ }).count()) === 1, "a changed pomo changes the days that use it");
-  await shot("08-day");
+  await shot("08-session");
+
+  console.log("a schedule's own page");
+  await saved("Monday").click();
+  await scheduleBar.waitFor();
+  assert((await scheduleBar.getByRole("button", { name: /Recharge, 10 minutes/ }).count()) === 1, "a changed pomo changes the schedules that use it");
+  await drag(2, 0, 200, undefined, scheduleBar);
+  await eventually(async () => (await monday()) === order("Iron Hours", "Writing"), "a schedule's page saves its changes");
+  assert((await rpc("draft.get")).pomos.length === 3, "changing a schedule leaves the session alone");
+  await carry(saved("Email"), main.locator(".board"), () => shot("09-drag-a-pomo"));
+  await eventually(async () => (await monday()) === order("Iron Hours", "Writing", "Email"), "a pomo dragged from the sidebar onto a schedule joins it");
+  await sessionItem.click();
+  assert((await bar.locator(".pomo").count()) === 3, "the session kept its pomos while the schedule was open");
+  await carry(saved("Monday"), main.locator(".board"));
+  assert((await bar.locator(".pomo").count()) === 6, "a schedule dragged onto the session adds its pomos");
+  await saved("Monday").click();
+  await carry(saved("Monday"), sessionItem);
+  await page.getByText('Added "Monday" to your session.').waitFor();
+  await eventually(async () => (await rpc("draft.get")).pomos.length === 9, "the Session item in the sidebar takes drops too");
+
+  console.log("all pomos");
+  await aside.getByRole("button", { name: "New pomo" }).click();
+  await makePomo("Reading", /Manager mode/, "Night Shift Lo-fi", "Ambient Drift");
+  await scheduleBar.waitFor();
+  assert((await aside.getByRole("region", { name: "Pomos" }).locator(".entry").count()) === 3, "the sidebar shows the newest three");
+  await aside.getByRole("button", { name: "Show more" }).click();
+  await page.getByRole("heading", { name: "Pomos" }).waitFor();
+  assert((await main.getByRole("button", { name: "Add to session" }).count()) === 4, "Show more opens a page with every pomo");
+  await shot("10-all-pomos");
+  await main.getByRole("button", { name: /Reading/ }).click();
+  await page.getByRole("button", { name: "Save pomo" }).waitFor();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("heading", { name: "Pomos" }).waitFor();
+
+  console.log("start a schedule");
+  await saved("Monday").click();
+  await page.getByRole("button", { name: "Start schedule" }).click();
+  await page.getByText("This replaces your current session.").waitFor();
+  await shot("11-start-schedule");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  assert((await rpc("app.snapshot")).session === null, "Cancel starts nothing");
+  await page.getByRole("button", { name: "Start schedule" }).click();
+  await page.getByRole("button", { name: "Start new session" }).click();
 
   console.log("focus");
-  await page.getByRole("button", { name: "Start day" }).click();
   let snap = await until("focus running", (s) => s.session?.status === "running" && s.playback?.is_playing);
-  assert(names(snap).join() === "Iron Hours,Writing,Email" && snap.session.phases.length === 6, "three pomos make six blocks");
+  assert(names(snap).join() === "Iron Hours,Writing,Email" && snap.session.phases.length === 6, "the started schedule is the session");
+  await eventually(async () => (await rpc("draft.get")).pomos.join() === order("Iron Hours", "Writing", "Email"), "the Session page now holds a copy of it");
   await page.getByRole("button", { name: "Go to recharge" }).waitFor();
-  assert((await page.getByRole("img", { name: /Then/ }).textContent()) === "25", "the second number is the recharge that follows");
+  assert((await page.getByRole("img", { name: /Then/ }).textContent()) === "25:00", "the second number is the recharge that follows");
   await page.getByText("Queue", { exact: true }).waitFor();
+  await until("songs queued", (s) => s.upcoming.length === 5);
+  await page.locator("main .song").nth(4).waitFor();
+  const [fifth, view] = [await page.locator("main .song").nth(4).boundingBox(), await main.boundingBox()];
+  assert((await page.locator("main .song").count()) === 5 && fifth.y + fifth.height <= view.y + view.height, "the queue shows the next five songs, all in view");
   await page.locator("footer").getByText("Iron Hours").waitFor();
-  await shot("09-focus");
+  await shot("12-focus");
+
+  await saved("Monday").click();
+  await page.getByRole("button", { name: "Start schedule" }).click();
+  await page.getByText("This replaces your current session.").waitFor();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  assert(names(await rpc("app.snapshot")).join() === "Iron Hours,Writing,Email", "over a running session, Start schedule asks first");
+  await sessionItem.click();
 
   for (const i of [0, 1]) await pomoAt(i).locator("button").last().click();
   await page.getByText(/Music is locked in/).first().waitFor();
@@ -212,13 +289,13 @@ try {
   await aside.getByRole("button", { name: "Spotify" }).click();
   await page.getByLabel("Search Spotify").fill("glass");
   await page.getByRole("heading", { name: "Playlists" }).waitFor();
-  await shot("10-search-during-focus");
+  await shot("13-search-during-focus");
   const glass = page.locator(".tile", { hasText: "Glass Corridors" });
   await glass.hover();
   await glass.getByRole("button", { name: /Play/ }).click();
   await sleep(500);
   assert((await rpc("app.snapshot")).playback.context_uri.endsWith("simpl0"), "playing other music during focus is refused");
-  await aside.getByRole("button", { name: "Your Day" }).click();
+  await sessionItem.click();
 
   await drag(2, -width, 0);
   snap = await until("pomos moved", (s) => names(s).join() === "Iron Hours,Email,Writing");
@@ -245,7 +322,7 @@ try {
   await page.getByRole("button", { name: "Go to recharge" }).click();
   await until("recharge", (s) => s.session.current === 1 && s.playback?.context_uri?.endsWith("simpl3"));
   for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "+5 min" }).click();
-  await shot("11-recharge");
+  await shot("14-recharge");
   await pomoAt(0).locator("button").last().click();
   await page.getByText(/Choosing recharge sounds/).waitFor();
   await use("Bhakti Morning");
@@ -258,9 +335,13 @@ try {
   console.log("add a pomo");
   await page.getByRole("button", { name: "Add pomo" }).click();
   await page.getByText("Add one of your pomos, or make a new one.").waitFor();
-  await shot("12-add-pomo");
+  await shot("15-add-pomo");
   await main.getByRole("button", { name: /Writing/ }).click();
   await until("pomo added", (s) => names(s).join() === "Iron Hours,Email,Writing");
+  await drag(2, 0, 200);
+  await until("pomo deleted", (s) => names(s).length === 2);
+  await carry(saved("Reading"), main.locator(".board"));
+  await until("pomo dragged in", (s) => names(s).join() === "Iron Hours,Email,Reading");
   await drag(2, 0, 200);
   await until("pomo deleted", (s) => names(s).length === 2);
 
@@ -273,19 +354,19 @@ try {
   snap = await until("done", (s) => s.session?.status === "done");
   assert(snap.playback.is_playing === false, "music is paused at the end");
   assert(snap.playback.device.volume_percent === 70, "volume is back after the fade");
-  await page.getByRole("heading", { name: "Day complete" }).waitFor();
-  await shot("13-done");
+  await page.getByRole("heading", { name: "Session complete" }).waitFor();
+  await shot("16-done");
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
   console.log("other pages");
   await aside.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("heading", { name: "dialedin" }).waitFor();
-  await shot("14-settings");
+  await shot("17-settings");
   await aside.getByRole("button", { name: "Spotify" }).click();
   await page.getByRole("tab", { name: "Artists" }).click();
   await page.locator(".tile", { hasText: "Anvil Choir" }).locator(".open").click();
   await page.getByRole("heading", { name: "Albums and singles" }).waitFor();
-  await shot("15-artist");
+  await shot("18-artist");
 
   assert(errors.length === 0, `no console errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
   console.log("\nAll checks passed. Screenshots are in e2e/out.");

@@ -78,8 +78,8 @@
   </div>
 
   <div class="side">
-    {#if phase && app.route.name !== "home"}
-      <button class="chip figure {phase.kind}" onclick={() => go({ name: "home" })} title="Back to your day">{countdown(secsLeft())}</button>
+    {#if phase && app.route.name !== "session"}
+      <button class="chip figure {phase.kind}" onclick={() => go({ name: "session" })} title="Back to your session">{countdown(secsLeft())}</button>
     {/if}
     <DeviceMenu />
     {#if volume != null && pb?.device.supports_volume}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MAX_SAVED, addToDay, app, closeEditor, deletePomo, live, pickFor, saveEditor, updateSettings } from "../lib/store.svelte";
+  import { MAX_SAVED, addToSession, app, closeEditor, deletePomo, live, pickFor, refOf, saveEditor, updateSettings } from "../lib/store.svelte";
   import type { PhaseKind, Pomo, Preset } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -55,7 +55,7 @@
 
   async function addSaved(p: Pomo) {
     closeEditor();
-    await addToDay(p);
+    await addToSession(refOf.pomo(p));
   }
 
   async function remove() {
@@ -65,7 +65,7 @@
 </script>
 
 <div class="page">
-  {#if ed.forDay && live() && app.pomos.length > 0}
+  {#if ed.into === "session" && live() && app.pomos.length > 0}
     <p class="muted">Add one of your pomos, or make a new one.</p>
     <div class="saved">
       {#each app.pomos as p (p.id)}

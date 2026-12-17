@@ -13,11 +13,11 @@
 //! (see `lineup`).
 
 use crate::clock::Clock;
-use crate::day::{self, PhaseSpec};
 use crate::landing::{self, Cand, Ending, FitInput, Tolerance, VIEW, Window};
 use crate::lineup::{self, Change};
 use crate::model::*;
 use crate::spotify::*;
+use crate::timeline::{self, PhaseSpec};
 use crate::util::Rng;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -70,15 +70,15 @@ pub enum Command {
     Repeat(RepeatMode),
     Transfer(String),
     QueueAdd(String),
-    Start(DayPlan),
-    /// Add more pomos to the end of the running day.
+    Start(SessionPlan),
+    /// Add more pomos to the end of the running session.
     Append(Vec<Pomo>),
     /// Move a pomo that has not started to position `to` among those that have not.
     MovePomo {
         entry: usize,
         to: usize,
     },
-    /// Drop a pomo that has not started. The day ends that much sooner.
+    /// Drop a pomo that has not started. The session ends that much sooner.
     RemovePomo(usize),
     Stop,
     SkipPhase,
@@ -107,7 +107,7 @@ pub enum EngineError {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineEvent {
-    /// The day is over: ring the bell.
+    /// The session is over: ring the bell.
     Bell,
     PhaseChanged {
         kind: PhaseKind,
@@ -273,7 +273,7 @@ impl EngineHandle {
 }
 
 /// A fade to the moment the music stops, for every case: the end of the
-/// day and a song that has to be cut.
+/// session and a song that has to be cut.
 #[derive(Clone, Debug)]
 struct Fade {
     /// Volume before the fade, restored afterwards.
@@ -339,7 +339,7 @@ impl Session {
     }
 }
 
-/// The day the engine is running, if any.
+/// The session the engine is running, if any.
 #[derive(Default)]
 enum Stage {
     #[default]
@@ -390,7 +390,7 @@ pub struct Engine {
     queued_ahead: usize,
     sent: Option<Sent>,
     /// False once Spotify stopped playing when it was handed a list of songs.
-    /// Nothing is rearranged for the rest of the day then.
+    /// Nothing is rearranged for the rest of the session then.
     lists_work: bool,
     /// The song during which a handover was last tried: one try per song.
     handover_tried: Option<String>,
@@ -460,8 +460,8 @@ fn uri_at(list: &[Track], i: usize) -> Option<&str> {
     list.get(i).map(|t| t.uri.as_str())
 }
 
-fn no_day() -> EngineError {
-    EngineError::Invalid("No day is running.".into())
+fn no_session() -> EngineError {
+    EngineError::Invalid("No session is running.".into())
 }
 
 impl Engine {
@@ -500,7 +500,7 @@ impl Engine {
                     Music::Retry { at_ms } => Some(at_ms),
                     _ => None,
                 },
-                self.day_end(s).map(|(fade, end)| if now < fade { fade } else { end }),
+                self.session_end(s).map(|(fade, end)| if now < fade { fade } else { end }),
             ];
             at = moments.into_iter().flatten().fold(at, i64::min);
         }
@@ -536,7 +536,7 @@ impl Engine {
         }
     }
 
-    /// Take the running day out to work on it. Whoever takes it puts it back.
+    /// Take the running session out to work on it. Whoever takes it puts it back.
     fn take_running(&mut self) -> Option<Session> {
         match std::mem::take(&mut self.stage) {
             Stage::Running(s) => Some(s),
@@ -885,13 +885,13 @@ impl Engine {
             Command::Start(plan) => self.start(plan).await?,
             Command::Append(pomos) => {
                 let now = self.clock.now_ms();
-                let ending = "This day is already ending. Start a new one instead.";
+                let ending = "This session is already ending. Start a new one instead.";
                 match &self.stage {
-                    Stage::Idle => return Err(no_day()),
+                    Stage::Idle => return Err(no_session()),
                     Stage::Done(_) => return Err(EngineError::Invalid(ending.into())),
                     // With a fixed finish time, nothing fits once the final fade is on.
                     Stage::Running(s) => {
-                        if s.anchor_ms.is_some() && self.day_end(s).is_some_and(|(fade, _)| now >= fade) {
+                        if s.anchor_ms.is_some() && self.session_end(s).is_some_and(|(fade, _)| now >= fade) {
                             return Err(EngineError::Invalid(ending.into()));
                         }
                     }
@@ -899,7 +899,7 @@ impl Engine {
                 validate(&pomos).map_err(EngineError::Invalid)?;
                 let Some(s) = self.running_mut() else { return Err(EngineError::Gone) };
                 let first_entry = s.phases.iter().map(|p| p.spec.entry).max().unwrap_or(0) + 1;
-                for mut spec in day::expand(&pomos) {
+                for mut spec in timeline::expand(&pomos) {
                     spec.entry += first_entry;
                     s.phases.push(PhaseRt { spec, start_ms: None, end_ms: None });
                 }
@@ -914,7 +914,7 @@ impl Engine {
             }
             Command::SkipPhase => {
                 let Some(mut s) = self.take_running() else {
-                    return if matches!(self.stage, Stage::Idle) { Err(no_day()) } else { Ok(()) };
+                    return if matches!(self.stage, Stage::Idle) { Err(no_session()) } else { Ok(()) };
                 };
                 self.stage = if s.is_last_block() {
                     self.finish(&mut s, false).await;
@@ -925,9 +925,9 @@ impl Engine {
                 };
             }
             Command::Extend(ms) => {
-                let Some(s) = self.running_mut() else { return Err(no_day()) };
+                let Some(s) = self.running_mut() else { return Err(no_session()) };
                 if s.anchor_ms.is_some() {
-                    return Err(EngineError::Invalid("This day has a set ending time.".into()));
+                    return Err(EngineError::Invalid("This session has a set ending time.".into()));
                 }
                 s.target_ms += ms;
                 s.ending = Ending::Open;
@@ -956,7 +956,7 @@ impl Engine {
     fn rearrange(&mut self, entry: usize, to: Option<usize>) -> Result<(), EngineError> {
         let length = |p: &PhaseView| if p.entry == entry { p.end_ms - p.start_ms } else { 0 };
         let freed: i64 = self.running().map_or(0, |s| self.session_view(s, false).phases.iter().map(length).sum());
-        let Some(s) = self.running_mut() else { return Err(no_day()) };
+        let Some(s) = self.running_mut() else { return Err(no_session()) };
         let running = s.phases[s.idx].spec.entry;
         let is_later = |p: &PhaseRt| p.start_ms.is_none() && p.spec.entry != running;
         let first = s.phases.iter().position(is_later).unwrap_or(s.phases.len());
@@ -1117,7 +1117,7 @@ impl Engine {
     // Session lifecycle
     // ------------------------------------------------------------------
 
-    async fn start(&mut self, plan: DayPlan) -> Result<(), EngineError> {
+    async fn start(&mut self, plan: SessionPlan) -> Result<(), EngineError> {
         validate(&plan.pomos).map_err(EngineError::Invalid)?;
         let now = self.clock.now_ms();
         if let Some(a) = plan.finish_at_ms
@@ -1125,10 +1125,12 @@ impl Engine {
         {
             return Err(EngineError::Invalid("Pick a finish time at least 2 minutes from now.".into()));
         }
-        let phases: Vec<PhaseRt> =
-            day::expand(&plan.pomos).into_iter().map(|spec| PhaseRt { spec, start_ms: None, end_ms: None }).collect();
+        let phases: Vec<PhaseRt> = timeline::expand(&plan.pomos)
+            .into_iter()
+            .map(|spec| PhaseRt { spec, start_ms: None, end_ms: None })
+            .collect();
         if phases.is_empty() {
-            return Err(EngineError::Invalid("This day has nothing to play.".into()));
+            return Err(EngineError::Invalid("This session has nothing to play.".into()));
         }
         // Restore the volume if an earlier session was fading.
         if let Stage::Running(mut old) | Stage::Done(mut old) = std::mem::take(&mut self.stage) {
@@ -1160,7 +1162,7 @@ impl Engine {
         let now = self.clock.now_ms();
         let nominal = s.spec().nominal_ms;
         let later: i64 = s.phases[s.idx + 1..].iter().map(|p| p.spec.nominal_ms).sum();
-        s.target_ms = day::target_end(now, nominal, later, s.anchor_ms);
+        s.target_ms = timeline::target_end(now, nominal, later, s.anchor_ms);
         s.window = self.tol.window(s.target_ms - now);
         s.phases[s.idx].start_ms = Some(now);
         s.ending = Ending::Open;
@@ -1322,7 +1324,7 @@ impl Engine {
         }
     }
 
-    /// End the day. `natural` means the timeline ran out (bell and all).
+    /// End the session. `natural` means the timeline ran out (bell and all).
     async fn finish(&mut self, s: &mut Session, natural: bool) {
         let now = self.clock.now_ms();
         if s.phases[s.idx].start_ms.is_some() {
@@ -1358,7 +1360,7 @@ impl Engine {
         self.music_unlocked()?;
         let over = || EngineError::Invalid("That block is already over.".into());
         let Some(mut s) = self.take_running() else {
-            return Err(if matches!(self.stage, Stage::Idle) { no_day() } else { over() });
+            return Err(if matches!(self.stage, Stage::Idle) { no_session() } else { over() });
         };
         let res = if index < s.idx || index >= s.phases.len() {
             Err(over())
@@ -1380,21 +1382,21 @@ impl Engine {
     // Driving a running session
     // ------------------------------------------------------------------
 
-    /// One step of the running day. True when the day is over.
+    /// One step of the running session. True when the session is over.
     async fn drive(&mut self, s: &mut Session) -> bool {
         let now = self.clock.now_ms();
         self.tend_music(s, now).await;
 
-        // The end of the day: a fade, then the bell.
-        let day_end = self.day_end(s);
-        if day_end.is_some_and(|(_, end)| now >= end) {
+        // The end of the session: a fade, then the bell.
+        let session_end = self.session_end(s);
+        if session_end.is_some_and(|(_, end)| now >= end) {
             self.finish(s, true).await;
             return true;
         }
-        let winding_down = day_end.is_some_and(|(fade, _)| now >= fade);
+        let winding_down = session_end.is_some_and(|(fade, _)| now >= fade);
         let playing = matches!(s.music, Music::Started { .. }) && self.is_playing();
 
-        // Where this block lands. The last block of the day does not land: it
+        // Where this block lands. The last block of the session does not land: it
         // ends on its target, with the fade above.
         let ending = if winding_down || s.is_last_block() {
             self.lineup.clone_from(&self.spotify_next);
@@ -1404,10 +1406,10 @@ impl Engine {
         };
         s.ending = ending;
 
-        // There is one fade at most: the day's last minutes, or the seconds
+        // There is one fade at most: the session's last minutes, or the seconds
         // before a song is cut. Whatever else was fading comes back up.
         let cut_fade = self.settings.cut_fade_secs as i64 * 1000;
-        let fade_to = match (day_end, s.ending) {
+        let fade_to = match (session_end, s.ending) {
             (Some((fade, end)), _) if now >= fade => Some(end),
             (_, Ending::Cut { at_ms }) if playing && cut_fade > 0 && now >= at_ms - cut_fade => Some(at_ms),
             _ => None,
@@ -1598,7 +1600,7 @@ impl Engine {
         let now = self.clock.now_ms();
         let fitting = self.rearranging(s)
             && !s.is_last_block()
-            && !self.day_end(s).is_some_and(|(fade, _)| now >= fade)
+            && !self.session_end(s).is_some_and(|(fade, _)| now >= fade)
             && matches!(s.music, Music::Started { .. })
             && self.is_playing()
             && self.queued_ahead == 0
@@ -1620,9 +1622,9 @@ impl Engine {
         (uri_at(&list, 1) != uri_at(&self.spotify_next, 1)).then_some(list)
     }
 
-    /// When the whole day stops, if the running block decides that:
+    /// When the whole session stops, if the running block decides that:
     /// `(start of the fade, end)`.
-    fn day_end(&self, s: &Session) -> Option<(i64, i64)> {
+    fn session_end(&self, s: &Session) -> Option<(i64, i64)> {
         let last = s.is_last_block();
         let end = s.anchor_ms.or(last.then_some(s.target_ms))?;
         let start = s.phases[s.idx].start_ms.unwrap_or(s.started_at_ms);
@@ -1676,7 +1678,7 @@ impl Engine {
             s.ending.at_ms().unwrap_or(s.target_ms).max(s.target_ms - s.window.early_ms)
         };
         let later: Vec<i64> = s.phases[(s.idx + 1).min(s.phases.len())..].iter().map(|p| p.spec.nominal_ms).collect();
-        let projected = day::project_later(cur_end, &later, s.anchor_ms);
+        let projected = timeline::project_later(cur_end, &later, s.anchor_ms);
         let mut phases = Vec::with_capacity(s.phases.len());
         for (i, p) in s.phases.iter().enumerate() {
             let (start_ms, end_ms, state) = if i < s.idx || (done && i == s.idx) {

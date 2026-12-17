@@ -29,15 +29,15 @@ export interface Pomo {
   recharge: Side;
 }
 
-/** Pomos by id, so an edited pomo changes every day it is in. */
-export interface Day {
-  /** Empty until the day is saved. */
+/** Pomos by id, so an edited pomo changes every schedule it is in. */
+export interface Schedule {
+  /** Empty until the schedule is saved. */
   id: string;
   name: string;
   pomos: string[];
 }
 
-export interface DayPlan {
+export interface SessionPlan {
   pomos: Pomo[];
   finish_at_ms?: number | null;
 }
@@ -103,7 +103,7 @@ export type NoticeCode = "unauthorized" | "premium" | "no_device" | "rate_limite
 
 export interface PhaseView {
   index: number;
-  /** Which pomo of the day this is. It stays the same when pomos move. */
+  /** Which pomo of the session this is. It stays the same when pomos move. */
   entry: number;
   pomo_id: string;
   pomo_name: string;
@@ -232,7 +232,10 @@ export type AppEvent =
   | { type: "session_done" };
 
 export type Route =
-  | { name: "home" }
+  | { name: "session" }
+  | { name: "schedule"; id: string }
+  | { name: "schedules" }
+  | { name: "pomos" }
   | { name: "spotify" }
   | { name: "liked" }
   | { name: "playlist"; id: string }
