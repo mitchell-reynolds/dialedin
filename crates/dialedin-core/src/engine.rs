@@ -6,17 +6,21 @@
 //!
 //! Design in one line: **Spotify drives, dialedin lands.** A block plays its
 //! playlist as a normal Spotify context, so shuffle, repeat and skipping behave
-//! exactly as people expect, from any device or media key. The engine only
-//! decides where each block ends (see `landing`) and switches context there.
+//! exactly as people expect, from any device or media key. The engine decides
+//! where each block ends (see `landing`) and switches context there. To make a
+//! song end near that moment it may put the songs after the next one in
+//! another order, and it hands Spotify that order at the next change of song
+//! (see `lineup`).
 
 use crate::clock::Clock;
 use crate::day::{self, PhaseSpec};
-use crate::landing::{self, Cand, LandingInput, LandingPlan, Tolerance, Window};
+use crate::landing::{self, Cand, Ending, FitInput, Tolerance, VIEW, Window};
+use crate::lineup::{self, Change};
 use crate::model::*;
 use crate::spotify::*;
 use crate::util::Rng;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::result::Result;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,11 +30,6 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 const POLL_SESSION_MS: i64 = 5_000;
 const POLL_IDLE_MS: i64 = 8_000;
 const POLL_HIDDEN_MS: i64 = 30_000;
-/// A landing track is queued only this close to the end of the current song,
-/// so a skip does not burn it.
-const QUEUE_AHEAD_MS: i64 = 60_000;
-/// Landing tracks longer than this are not considered.
-const MAX_LANDING_MS: i64 = 15 * 60_000;
 /// Music that failed to start is tried again this often.
 const RETRY_MS: i64 = 5_000;
 /// Every fade is three steps, each this much quieter: 100, 80, 64, 51.
@@ -38,6 +37,18 @@ const FADE_STEPS: i64 = 3;
 const FADE_FACTOR: f64 = 0.8;
 /// Liked Songs are played as an explicit list; this is how many we send.
 const LIKED_BATCH: usize = 200;
+/// What the engine does at the end of a song is timed to its last second. From
+/// this long before, the position in the song is read again whenever the last
+/// reading is older than `PRECISE_AGE_MS`.
+const PRECISE_AHEAD_MS: i64 = 12_000;
+const PRECISE_AGE_MS: i64 = 3_000;
+/// Spotify can answer with what it had before for a moment after a command.
+/// A new playlist's upcoming songs are read a second time this long after.
+const LOOK_AGAIN_MS: i64 = 3_000;
+/// A list handed to Spotify has to be playing this long after it was sent,
+/// and its order has to show in Spotify's queue within `SETTLE_MS`.
+const HEAR_AFTER_MS: i64 = 1_500;
+const SETTLE_MS: i64 = 5_000;
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -123,12 +134,8 @@ pub enum SessionStatus {
 pub enum LandingMode {
     /// Too early to say where the block ends.
     Open,
-    /// Ends when the current song does.
-    TrackEnd,
-    /// Ends after the next song.
-    AfterNext,
-    /// A landing track will be queued (or was) and the block ends after it.
-    Landing,
+    /// Ends when a song does: the one that is playing or one of the next five.
+    Song,
     /// Ends in the middle of a song with a short fade.
     Cut,
     /// Last block: fades out to the bell.
@@ -139,7 +146,16 @@ pub enum LandingMode {
 pub struct LandingView {
     pub mode: LandingMode,
     pub at_ms: Option<i64>,
+    /// The last song of the block.
     pub track_uri: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseState {
+    Done,
+    Current,
+    Upcoming,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -154,8 +170,7 @@ pub struct PhaseView {
     pub nominal_ms: i64,
     pub start_ms: i64,
     pub end_ms: i64,
-    /// "done", "current" or "upcoming".
-    pub state: &'static str,
+    pub state: PhaseState,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -177,15 +192,28 @@ pub struct SessionView {
     pub locked: bool,
 }
 
+/// What kind of trouble a notice is about. The app offers a way out for some.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeCode {
+    Unauthorized,
+    Premium,
+    NoDevice,
+    RateLimited,
+    Network,
+    Error,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Notice {
-    pub code: String,
+    pub code: NoticeCode,
     pub message: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct SnapshotCore {
     pub playback: Option<Playback>,
+    /// The next songs, at most `landing::VIEW` of them, in the order they will play.
     pub upcoming: Vec<Track>,
     pub devices: Vec<Device>,
     pub session: Option<SessionView>,
@@ -265,13 +293,13 @@ impl Fade {
 /// Whether the running block's own music has been started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Music {
-    Started,
-    /// Chosen while paused: the next press of play starts it.
+    /// It plays, or the person paused it. A moment after it starts, shuffle
+    /// and repeat are checked once: `check_modes_at` says when.
+    Started { check_modes_at: Option<i64> },
+    /// It never started and the person pressed pause: the next play starts it.
     OnPlay,
     /// Spotify could not start it (network, no device): try again then.
-    Retry {
-        at_ms: i64,
-    },
+    Retry { at_ms: i64 },
 }
 
 struct PhaseRt {
@@ -284,33 +312,63 @@ struct Session {
     id: u64,
     phases: Vec<PhaseRt>,
     idx: usize,
-    status: SessionStatus,
     anchor_ms: Option<i64>,
     started_at_ms: i64,
     target_ms: i64,
     window: Window,
-    plan: LandingPlan,
-    /// Landing track we queued that has not started playing yet.
-    pending: Option<Cand>,
-    switch_at_ms: Option<i64>,
-    cut: bool,
+    /// How the running block ends, as far as it can be told now.
+    ending: Ending,
     fade: Option<Fade>,
     music: Music,
-    precision_done: bool,
-    seen: Vec<Cand>,
-    played: HashSet<String>,
-    last_uri: Option<String>,
-    /// Next moment the timeline itself needs attention (wind-down start, end).
-    deadline_ms: Option<i64>,
-    /// When to verify that shuffle and repeat took effect for this block.
-    modes_check_at_ms: Option<i64>,
+    /// Set while Spotify plays a list of songs the engine gave it in place of
+    /// the playlist's own order: how many of them have not started yet.
+    list_left: Option<usize>,
 }
 
 impl Session {
-    /// Whether the music is locked in: a Focus Block is running.
-    fn locked(&self) -> bool {
-        self.status != SessionStatus::Done && self.phases[self.idx].spec.kind == PhaseKind::Focus
+    fn spec(&self) -> &PhaseSpec {
+        &self.phases[self.idx].spec
     }
+
+    fn is_last_block(&self) -> bool {
+        self.idx + 1 == self.phases.len()
+    }
+
+    fn shuffled(&self) -> bool {
+        self.spec().order == PlayOrder::Shuffle
+    }
+}
+
+/// The day the engine is running, if any.
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Idle,
+    Running(Session),
+    /// Over, and still on screen until it is dismissed.
+    Done(Session),
+}
+
+/// A list of songs that was just handed to Spotify, until Spotify shows it
+/// took it.
+struct Sent {
+    at_ms: i64,
+    /// Its first song.
+    first: String,
+    /// Spotify was seen playing after it got the list.
+    heard: bool,
+    /// Spotify's queue was seen in the order of the list.
+    seen: bool,
+}
+
+/// What the engine does when a song ends and Spotify's order is not the one
+/// wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handover {
+    /// Give Spotify the lineup.
+    List,
+    /// Go back to the block's own playlist, at the song that is next.
+    Playlist,
 }
 
 pub struct Engine {
@@ -323,7 +381,20 @@ pub struct Engine {
     tol: Tolerance,
     rng: Rng,
     playback: Option<Playback>,
-    upcoming: Vec<Track>,
+    /// What Spotify will play next, in its own order.
+    spotify_next: Vec<Track>,
+    /// The same songs in the order dialedin wants them. This is what the app
+    /// shows. Its first song is always Spotify's next song.
+    lineup: Vec<Track>,
+    /// How many songs at the front of both lists were queued by hand.
+    queued_ahead: usize,
+    sent: Option<Sent>,
+    /// False once Spotify stopped playing when it was handed a list of songs.
+    /// Nothing is rearranged for the rest of the day then.
+    lists_work: bool,
+    /// The song during which a handover was last tried: one try per song.
+    handover_tried: Option<String>,
+    queue_again_at_ms: Option<i64>,
     devices: Vec<Device>,
     notice: Option<Notice>,
     visible: bool,
@@ -334,7 +405,7 @@ pub struct Engine {
     seq: u64,
     last_core: Option<SnapshotCore>,
     last_publish_ms: i64,
-    session: Option<Session>,
+    stage: Stage,
     liked: Option<Vec<Track>>,
     cursors: HashMap<String, String>,
     next_session_id: u64,
@@ -355,7 +426,13 @@ pub fn spawn(api: Arc<dyn SpotifyApi>, clock: Clock, settings: Settings) -> Engi
         tol: Tolerance::default(),
         rng: Rng::from_os(),
         playback: None,
-        upcoming: Vec::new(),
+        spotify_next: Vec::new(),
+        lineup: Vec::new(),
+        queued_ahead: 0,
+        sent: None,
+        lists_work: true,
+        handover_tried: None,
+        queue_again_at_ms: None,
         devices: Vec::new(),
         notice: None,
         visible: true,
@@ -366,7 +443,7 @@ pub fn spawn(api: Arc<dyn SpotifyApi>, clock: Clock, settings: Settings) -> Engi
         seq: 0,
         last_core: None,
         last_publish_ms: 0,
-        session: None,
+        stage: Stage::Idle,
         liked: None,
         cursors: HashMap::new(),
         next_session_id: 1,
@@ -377,6 +454,14 @@ pub fn spawn(api: Arc<dyn SpotifyApi>, clock: Clock, settings: Settings) -> Engi
 
 fn cand(t: &Track) -> Cand {
     Cand { uri: t.uri.clone(), duration_ms: t.duration_ms }
+}
+
+fn uri_at(list: &[Track], i: usize) -> Option<&str> {
+    list.get(i).map(|t| t.uri.as_str())
+}
+
+fn no_day() -> EngineError {
+    EngineError::Invalid("No day is running.".into())
 }
 
 impl Engine {
@@ -406,20 +491,18 @@ impl Engine {
     fn wait_ms(&self) -> i64 {
         let now = self.clock.now_ms();
         let mut at = self.next_sync_ms.max(self.backoff_until_ms);
-        if let Some(s) = &self.session {
-            let mut consider = |t: Option<i64>| {
-                if let Some(t) = t {
-                    at = at.min(t);
-                }
-            };
-            if s.status == SessionStatus::Running {
-                consider(s.switch_at_ms);
-                consider(s.fade.as_ref().and_then(Fade::next_step_ms));
-                if let Music::Retry { at_ms } = s.music {
-                    consider(Some(at_ms));
-                }
-            }
-            consider(s.deadline_ms);
+        if let Stage::Running(s) = &self.stage {
+            let moments = [
+                self.switch_at(s),
+                self.handover(s).map(|(at, _)| at),
+                s.fade.as_ref().and_then(Fade::next_step_ms),
+                match s.music {
+                    Music::Retry { at_ms } => Some(at_ms),
+                    _ => None,
+                },
+                self.day_end(s).map(|(fade, end)| if now < fade { fade } else { end }),
+            ];
+            at = moments.into_iter().flatten().fold(at, i64::min);
         }
         (at - now).clamp(10, 1_000)
     }
@@ -429,9 +512,38 @@ impl Engine {
         if now >= self.next_sync_ms && now >= self.backoff_until_ms {
             self.sync().await;
         }
-        if let Some(mut s) = self.session.take() {
-            self.drive(&mut s).await;
-            self.session = Some(s);
+        match self.take_running() {
+            Some(mut s) => {
+                let over = self.drive(&mut s).await;
+                self.stage = if over { Stage::Done(s) } else { Stage::Running(s) };
+            }
+            // With no block to land, the app shows Spotify's own order.
+            None => self.lineup.clone_from(&self.spotify_next),
+        }
+    }
+
+    fn running(&self) -> Option<&Session> {
+        match &self.stage {
+            Stage::Running(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn running_mut(&mut self) -> Option<&mut Session> {
+        match &mut self.stage {
+            Stage::Running(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Take the running day out to work on it. Whoever takes it puts it back.
+    fn take_running(&mut self) -> Option<Session> {
+        match std::mem::take(&mut self.stage) {
+            Stage::Running(s) => Some(s),
+            other => {
+                self.stage = other;
+                None
+            }
         }
     }
 
@@ -447,6 +559,11 @@ impl Engine {
     }
 
     async fn sync(&mut self) {
+        let now = self.clock.now_ms();
+        if self.queue_again_at_ms.is_some_and(|at| now >= at) {
+            self.queue_again_at_ms = None;
+            self.queue_stale = true;
+        }
         let prev_uri = self.current_uri();
         let prev_progress = self.playback.as_ref().map(|p| p.progress_ms);
         match self.api.playback().await {
@@ -460,31 +577,38 @@ impl Engine {
                 let restarted = uri.is_some()
                     && uri == prev_uri
                     && matches!((prev_progress, self.playback.as_ref()), (Some(a), Some(p)) if p.progress_ms + 5_000 < a);
+                if uri != prev_uri {
+                    self.song_started(uri.as_deref());
+                }
                 if uri != prev_uri || restarted {
                     self.queue_stale = true;
-                    self.on_track_change(uri, prev_uri);
                 }
-                match &self.notice {
-                    Some(n) if n.code == "no_device" && self.playback.is_some() => self.notice = None,
-                    Some(n) if matches!(n.code.as_str(), "network" | "rate_limited" | "error") => self.notice = None,
-                    _ => {}
+                self.hear_list(now);
+                let over = match self.notice.as_ref().map(|n| n.code) {
+                    Some(NoticeCode::NoDevice) => self.playback.is_some(),
+                    Some(NoticeCode::Network | NoticeCode::RateLimited | NoticeCode::Error) => true,
+                    Some(NoticeCode::Unauthorized | NoticeCode::Premium) | None => false,
+                };
+                if over {
+                    self.notice = None;
                 }
             }
             Err(e) => self.problem(e),
         }
-        if self.queue_stale && self.playback.is_some() {
+        if self.playback.is_none() {
+            self.spotify_next.clear();
+            self.lineup.clear();
+            self.queued_ahead = 0;
+        } else if self.queue_stale {
             match self.api.queue().await {
-                Ok(q) => {
-                    self.upcoming = q.upcoming;
-                    self.queue_stale = false;
-                    self.absorb_queue();
-                }
+                Ok(q) => self.absorb_queue(q.upcoming),
                 Err(e) => self.problem(e),
             }
-        } else if self.playback.is_none() {
-            self.upcoming.clear();
         }
         let now = self.clock.now_ms();
+        if self.sent.as_ref().is_some_and(|s| s.heard && (s.seen || now >= s.at_ms + SETTLE_MS)) {
+            self.sent = None;
+        }
         if (self.playback.is_none() && now - self.devices_at_ms > 15_000) || now - self.devices_at_ms > 60_000 {
             self.devices_at_ms = now;
             match self.api.devices().await {
@@ -497,8 +621,7 @@ impl Engine {
 
     fn schedule_sync(&mut self) {
         let now = self.clock.now_ms();
-        let live = self.session.as_ref().is_some_and(|s| s.status != SessionStatus::Done);
-        let base = if live {
+        let base = if matches!(self.stage, Stage::Running(_)) {
             POLL_SESSION_MS
         } else if self.visible {
             POLL_IDLE_MS
@@ -512,6 +635,12 @@ impl Engine {
                 next = boundary;
             }
         }
+        if self.sent.is_some() {
+            next = next.min(now + 1_000);
+        }
+        if let Some(at) = self.queue_again_at_ms {
+            next = next.min(at.max(now));
+        }
         self.next_sync_ms = next;
     }
 
@@ -519,56 +648,108 @@ impl Engine {
         self.playback.as_ref().and_then(|p| p.item.as_ref()).map(|t| t.uri.clone())
     }
 
-    fn on_track_change(&mut self, uri: Option<String>, prev: Option<String>) {
-        if let Some(s) = &mut self.session {
-            if let Some(p) = prev {
-                s.played.insert(p);
+    fn is_playing(&self) -> bool {
+        self.playback.as_ref().is_some_and(|p| p.is_playing)
+    }
+
+    /// How many songs at the front of the lineup stay where Spotify has them:
+    /// the songs queued by hand, and the next song after those. Whoever
+    /// presses Next, in the app or on a media key, hears the song shown as next.
+    fn pinned(&self) -> usize {
+        self.queued_ahead + 1
+    }
+
+    /// Another song plays. If it is one of the songs that were about to come,
+    /// it leaves both lists, and so do the songs skipped to get to it (Next
+    /// pressed a few times between two looks at Spotify).
+    fn song_started(&mut self, uri: Option<&str>) {
+        self.handover_tried = None;
+        let Some(at) = uri.and_then(|u| self.spotify_next.iter().take(VIEW).position(|t| t.uri == u)) else { return };
+        let gone = at + 1;
+        for t in self.spotify_next.drain(..gone) {
+            if let Some(i) = self.lineup.iter().position(|l| l.uri == t.uri) {
+                self.lineup.remove(i);
             }
-            if let (Some(c), Some(u)) = (&s.pending, &uri)
-                && &c.uri == u
-            {
-                s.pending = None;
-            }
-            s.last_uri = uri;
-            s.precision_done = false;
+        }
+        self.queued_ahead = self.queued_ahead.saturating_sub(gone);
+        self.lineup = lineup::rebase(&self.lineup, &self.spotify_next, self.pinned());
+        if let Some(left) = self.running_mut().and_then(|s| s.list_left.as_mut()) {
+            *left = left.saturating_sub(gone);
         }
     }
 
-    /// Remember tracks seen in the queue as landing candidates.
-    fn absorb_queue(&mut self) {
-        let Some(s) = &mut self.session else { return };
-        for t in &self.upcoming {
-            if t.duration_ms >= 30_000 && !s.seen.iter().any(|c| c.uri == t.uri) {
-                s.seen.push(cand(t));
+    /// A list was handed to Spotify a moment ago: is it playing? Spotify has
+    /// been seen to accept a list and go quiet instead.
+    fn hear_list(&mut self, now: i64) {
+        let Some(sent) = self.sent.as_mut().filter(|s| !s.heard && now >= s.at_ms + HEAR_AFTER_MS) else { return };
+        let quiet = match &self.playback {
+            None => true,
+            Some(Playback { item: None, .. }) => true,
+            Some(Playback { item: Some(t), is_playing, progress_ms, .. }) => {
+                !is_playing && (t.uri != sent.first || *progress_ms < HEAR_AFTER_MS)
+            }
+        };
+        if quiet {
+            tracing::warn!("Spotify stopped when it was given a list of songs; playing the playlist as it is");
+            self.lists_work = false;
+        } else {
+            sent.heard = true;
+        }
+    }
+
+    /// Take in Spotify's fresh list of upcoming songs.
+    fn absorb_queue(&mut self, fresh: Vec<Track>) {
+        let now = self.clock.now_ms();
+        let queued = self.queued_ahead;
+        match lineup::relate(&self.spotify_next, &fresh, queued) {
+            Change::Same => {
+                if let Some(sent) = &mut self.sent {
+                    sent.seen = true;
+                }
+            }
+            Change::Queued(n) => self.queued_ahead += n,
+            Change::Different => {
+                if self.sent.as_ref().is_some_and(|s| !s.seen && now < s.at_ms + SETTLE_MS) {
+                    // Spotify has not caught up with the list it was just given.
+                    self.soon(1_000);
+                    return;
+                }
+                let still_queued = queued <= fresh.len()
+                    && queued <= self.spotify_next.len()
+                    && lineup::same_songs(&self.spotify_next[..queued], &fresh[..queued]);
+                if !still_queued {
+                    self.queued_ahead = 0;
+                }
+                // A new order altogether: nothing of the old one is kept.
+                self.lineup.clear();
             }
         }
-        if s.seen.len() > 80 {
-            let drop = s.seen.len() - 80;
-            s.seen.drain(0..drop);
-        }
-        // A queued landing track that is no longer upcoming was consumed.
-        if let Some(p) = &s.pending {
-            let is_current = self.playback.as_ref().and_then(|pb| pb.item.as_ref()).is_some_and(|t| t.uri == p.uri);
-            if is_current || !self.upcoming.iter().any(|t| t.uri == p.uri) {
-                s.pending = None;
-            }
-        }
+        self.lineup = lineup::rebase(&self.lineup, &fresh, self.pinned());
+        self.spotify_next = fresh;
+        self.queue_stale = false;
+    }
+
+    /// Another playlist is about to play: of the songs that were coming, only
+    /// those queued by hand still are.
+    fn only_queued_stay(&mut self) {
+        self.spotify_next.truncate(self.queued_ahead);
+        self.lineup.truncate(self.queued_ahead);
     }
 
     fn problem(&mut self, e: SpotifyError) {
         let now = self.clock.now_ms();
         let code = match &e {
-            SpotifyError::Unauthorized => "unauthorized",
-            SpotifyError::PremiumRequired => "premium",
-            SpotifyError::NoDevice => "no_device",
+            SpotifyError::Unauthorized => NoticeCode::Unauthorized,
+            SpotifyError::PremiumRequired => NoticeCode::Premium,
+            SpotifyError::NoDevice => NoticeCode::NoDevice,
             SpotifyError::RateLimited(secs) => {
                 self.backoff_until_ms = now + (*secs as i64).clamp(1, 120) * 1000;
-                "rate_limited"
+                NoticeCode::RateLimited
             }
-            SpotifyError::Network(_) => "network",
-            _ => "error",
+            SpotifyError::Network(_) => NoticeCode::Network,
+            _ => NoticeCode::Error,
         };
-        let n = Notice { code: code.to_string(), message: e.to_string() };
+        let n = Notice { code, message: e.to_string() };
         if self.notice.as_ref() != Some(&n) {
             tracing::warn!("spotify: {e}");
             self.notice = Some(n);
@@ -611,10 +792,14 @@ impl Engine {
             Command::PlaySource { source, order, track_uri } => self.play_source(source, order, track_uri).await?,
             // Pausing is about the music only: the timer keeps running.
             Command::Pause => {
-                if let Some(s) = &mut self.session
+                if let Some(s) = self.running_mut()
                     && matches!(s.music, Music::Retry { .. })
                 {
                     s.music = Music::OnPlay;
+                }
+                // A pause is not Spotify going quiet over a list.
+                if let Some(sent) = &mut self.sent {
+                    sent.heard = true;
                 }
                 self.api.pause().await?;
                 let now = self.clock.now_ms();
@@ -627,7 +812,21 @@ impl Engine {
             }
             Command::Resume => self.resume().await?,
             Command::Next => {
-                self.api.next().await?;
+                let list = self.list_after_skip();
+                let sent = match (list, self.take_running()) {
+                    (Some(list), Some(mut s)) => {
+                        let res = self.play_list(&mut s, list).await;
+                        self.stage = Stage::Running(s);
+                        res
+                    }
+                    (_, s) => {
+                        if let Some(s) = s {
+                            self.stage = Stage::Running(s);
+                        }
+                        self.api.next().await
+                    }
+                };
+                sent?;
                 self.queue_stale = true;
                 self.soon(350);
             }
@@ -644,20 +843,21 @@ impl Engine {
                 let v = v.min(100);
                 self.api.set_volume(v).await?;
                 self.mirror_volume(v);
-                if let Some(s) = &mut self.session
-                    && let Some(f) = &mut s.fade
-                {
+                if let Some(f) = self.running_mut().and_then(|s| s.fade.as_mut()) {
                     f.from = v;
                 }
             }
             Command::Shuffle(on) => {
-                self.api.set_shuffle(on).await?;
-                if let Some(p) = &mut self.playback {
-                    p.shuffle = on;
+                // A rearranged list plays in the order it was given, with
+                // Spotify's own shuffle off. Shuffle on is what it already is;
+                // shuffle off brings the playlist back when this song ends.
+                if self.running().is_none_or(|s| s.list_left.is_none()) {
+                    self.api.set_shuffle(on).await?;
+                    if let Some(p) = &mut self.playback {
+                        p.shuffle = on;
+                    }
                 }
-                if let Some(s) = &mut self.session
-                    && s.status != SessionStatus::Done
-                {
+                if let Some(s) = self.running_mut() {
                     s.phases[s.idx].spec.order = if on { PlayOrder::Shuffle } else { PlayOrder::InOrder };
                 }
                 self.queue_stale = true;
@@ -684,18 +884,20 @@ impl Engine {
             }
             Command::Start(plan) => self.start(plan).await?,
             Command::Append(pomos) => {
-                let Some(s) = &self.session else {
-                    return Err(EngineError::Invalid("No day is running.".into()));
-                };
-                // With a fixed finish time, nothing fits once the final fade is on.
                 let now = self.clock.now_ms();
-                if s.status == SessionStatus::Done
-                    || (s.anchor_ms.is_some() && self.ending(s).is_some_and(|(from, _)| now >= from))
-                {
-                    return Err(EngineError::Invalid("This day is already ending. Start a new one instead.".into()));
+                let ending = "This day is already ending. Start a new one instead.";
+                match &self.stage {
+                    Stage::Idle => return Err(no_day()),
+                    Stage::Done(_) => return Err(EngineError::Invalid(ending.into())),
+                    // With a fixed finish time, nothing fits once the final fade is on.
+                    Stage::Running(s) => {
+                        if s.anchor_ms.is_some() && self.day_end(s).is_some_and(|(fade, _)| now >= fade) {
+                            return Err(EngineError::Invalid(ending.into()));
+                        }
+                    }
                 }
                 validate(&pomos).map_err(EngineError::Invalid)?;
-                let Some(s) = &mut self.session else { return Err(EngineError::Gone) };
+                let Some(s) = self.running_mut() else { return Err(EngineError::Gone) };
                 let first_entry = s.phases.iter().map(|p| p.spec.entry).max().unwrap_or(0) + 1;
                 for mut spec in day::expand(&pomos) {
                     spec.entry += first_entry;
@@ -705,38 +907,35 @@ impl Engine {
             Command::MovePomo { entry, to } => self.rearrange(entry, Some(to))?,
             Command::RemovePomo(entry) => self.rearrange(entry, None)?,
             Command::Stop => {
-                if let Some(mut s) = self.session.take() {
+                if let Stage::Running(mut s) | Stage::Done(mut s) = std::mem::take(&mut self.stage) {
                     self.end_fade(&mut s).await;
                 }
+                self.sent = None;
             }
             Command::SkipPhase => {
-                let Some(mut s) = self.session.take() else {
-                    return Err(EngineError::Invalid("No day is running.".into()));
+                let Some(mut s) = self.take_running() else {
+                    return if matches!(self.stage, Stage::Idle) { Err(no_day()) } else { Ok(()) };
                 };
-                if s.status != SessionStatus::Done {
-                    if s.idx + 1 >= s.phases.len() {
-                        self.finish(&mut s, false).await;
-                    } else {
-                        self.advance(&mut s).await;
-                    }
-                }
-                self.session = Some(s);
+                self.stage = if s.is_last_block() {
+                    self.finish(&mut s, false).await;
+                    Stage::Done(s)
+                } else {
+                    self.advance(&mut s).await;
+                    Stage::Running(s)
+                };
             }
             Command::Extend(ms) => {
-                let Some(s) = &mut self.session else {
-                    return Err(EngineError::Invalid("No day is running.".into()));
-                };
+                let Some(s) = self.running_mut() else { return Err(no_day()) };
                 if s.anchor_ms.is_some() {
                     return Err(EngineError::Invalid("This day has a set ending time.".into()));
                 }
                 s.target_ms += ms;
-                s.switch_at_ms = None;
-                s.plan = LandingPlan::Continue;
+                s.ending = Ending::Open;
             }
             Command::SetSource { index, source, order } => self.set_source(index, source, order).await?,
             Command::Dismiss => {
-                if self.session.as_ref().is_some_and(|s| s.status == SessionStatus::Done) {
-                    self.session = None;
+                if matches!(self.stage, Stage::Done(_)) {
+                    self.stage = Stage::Idle;
                 }
             }
         }
@@ -745,8 +944,10 @@ impl Engine {
 
     /// During a Focus Block nothing about the music can change, for any block.
     fn music_unlocked(&self) -> Result<(), EngineError> {
-        match &self.session {
-            Some(s) if s.locked() => Err(EngineError::Locked("Music is locked in until this Focus Block ends.".into())),
+        match self.running() {
+            Some(s) if s.spec().kind == PhaseKind::Focus => {
+                Err(EngineError::Locked("Music is locked in until this Focus Block ends.".into()))
+            }
             _ => Ok(()),
         }
     }
@@ -754,10 +955,8 @@ impl Engine {
     /// Move (`to`) or drop (`None`) a pomo that has not started.
     fn rearrange(&mut self, entry: usize, to: Option<usize>) -> Result<(), EngineError> {
         let length = |p: &PhaseView| if p.entry == entry { p.end_ms - p.start_ms } else { 0 };
-        let freed: i64 = self.session.as_ref().map_or(0, |s| self.session_view(s).phases.iter().map(length).sum());
-        let Some(s) = self.session.as_mut().filter(|s| s.status != SessionStatus::Done) else {
-            return Err(EngineError::Invalid("No day is running.".into()));
-        };
+        let freed: i64 = self.running().map_or(0, |s| self.session_view(s, false).phases.iter().map(length).sum());
+        let Some(s) = self.running_mut() else { return Err(no_day()) };
         let running = s.phases[s.idx].spec.entry;
         let is_later = |p: &PhaseRt| p.start_ms.is_none() && p.spec.entry != running;
         let first = s.phases.iter().position(is_later).unwrap_or(s.phases.len());
@@ -817,23 +1016,24 @@ impl Engine {
         }
         // During a Recharge Block, playing something else just changes what this
         // block sounds like.
-        if let Some(s) = &mut self.session
-            && s.status != SessionStatus::Done
-        {
-            s.phases[s.idx].spec.source = source;
-            s.music = Music::Started;
-            s.seen.clear();
+        if let Some(s) = self.running_mut() {
+            let spec = &mut s.phases[s.idx].spec;
+            spec.source = source;
+            if let Some(o) = order {
+                spec.order = o;
+            }
+            s.music = Music::Started { check_modes_at: None };
+            s.list_left = None;
         }
-        self.queue_stale = true;
-        self.soon(600);
+        self.new_music_plays(600);
         Ok(())
     }
 
     async fn resume(&mut self) -> Result<(), EngineError> {
-        if let Some(mut s) = self.session.take() {
-            let start = s.status != SessionStatus::Done && s.music != Music::Started;
-            let res = if start { self.start_music(&mut s).await } else { Ok(()) };
-            self.session = Some(s);
+        if let Some(mut s) = self.take_running() {
+            let start = !matches!(s.music, Music::Started { .. });
+            let res = if start { self.start_music(&mut s, None).await } else { Ok(()) };
+            self.stage = Stage::Running(s);
             if start {
                 return Ok(res?);
             }
@@ -931,34 +1131,26 @@ impl Engine {
             return Err(EngineError::Invalid("This day has nothing to play.".into()));
         }
         // Restore the volume if an earlier session was fading.
-        if let Some(mut old) = self.session.take() {
+        if let Stage::Running(mut old) | Stage::Done(mut old) = std::mem::take(&mut self.stage) {
             self.end_fade(&mut old).await;
         }
+        self.lists_work = true;
         let mut s = Session {
             id: self.next_session_id,
             phases,
             idx: 0,
-            status: SessionStatus::Running,
             anchor_ms: plan.finish_at_ms,
             started_at_ms: now,
             target_ms: now,
             window: Window { early_ms: 0, late_ms: 0 },
-            plan: LandingPlan::Continue,
-            pending: None,
-            switch_at_ms: None,
-            cut: false,
+            ending: Ending::Open,
             fade: None,
-            music: Music::Started,
-            precision_done: false,
-            seen: Vec::new(),
-            played: HashSet::new(),
-            last_uri: self.current_uri(),
-            deadline_ms: None,
-            modes_check_at_ms: None,
+            music: Music::Started { check_modes_at: None },
+            list_left: None,
         };
         self.next_session_id += 1;
         self.begin_phase(&mut s).await?;
-        self.session = Some(s);
+        self.stage = Stage::Running(s);
         Ok(())
     }
 
@@ -966,17 +1158,14 @@ impl Engine {
     /// fails to start, the clock keeps running and `drive` tries again.
     async fn begin_phase(&mut self, s: &mut Session) -> Result<(), SpotifyError> {
         let now = self.clock.now_ms();
-        let nominal = s.phases[s.idx].spec.nominal_ms;
+        let nominal = s.spec().nominal_ms;
         let later: i64 = s.phases[s.idx + 1..].iter().map(|p| p.spec.nominal_ms).sum();
         s.target_ms = day::target_end(now, nominal, later, s.anchor_ms);
         s.window = self.tol.window(s.target_ms - now);
         s.phases[s.idx].start_ms = Some(now);
-        s.plan = LandingPlan::Continue;
-        s.cut = false;
-        s.precision_done = false;
-        s.played.clear();
-        self.start_music(s).await?;
-        let spec = &s.phases[s.idx].spec;
+        s.ending = Ending::Open;
+        self.start_music(s, None).await?;
+        let spec = s.spec();
         let _ = self.events.send(EngineEvent::PhaseChanged {
             kind: spec.kind,
             pomo_name: spec.pomo_name.clone(),
@@ -986,22 +1175,15 @@ impl Engine {
         Ok(())
     }
 
-    /// Start the running block's music from the top.
-    async fn start_music(&mut self, s: &mut Session) -> Result<(), SpotifyError> {
-        let spec = s.phases[s.idx].spec.clone();
-        let stale_landing = s.pending.take().is_some();
-        s.seen.clear();
-        s.switch_at_ms = None;
-        s.modes_check_at_ms = None;
-        let result = self.play_phase(&spec, stale_landing).await;
+    /// Start the running block's music: from the top, or at the song `first`
+    /// when the song that was due next should still come next. If it cannot
+    /// start, it is tried again every few seconds.
+    async fn start_music(&mut self, s: &mut Session, first: Option<&str>) -> Result<(), SpotifyError> {
+        let spec = s.spec().clone();
+        let result = self.play_phase(&spec, first).await;
         let now = self.clock.now_ms();
         match &result {
-            Ok(()) => {
-                s.music = Music::Started;
-                s.modes_check_at_ms = Some(now + 2_500);
-                self.queue_stale = true;
-                self.soon(700);
-            }
+            Ok(()) => self.playlist_plays(s, now),
             Err(e) => {
                 s.music = Music::Retry { at_ms: now + RETRY_MS };
                 self.problem(e.clone());
@@ -1010,22 +1192,36 @@ impl Engine {
         result
     }
 
-    async fn play_phase(&mut self, spec: &PhaseSpec, stale_landing: bool) -> Result<(), SpotifyError> {
-        if stale_landing {
-            // A queued landing track never played. The queue cannot be edited,
-            // so step onto it; the play command below replaces it at once.
-            let _ = self.api.next().await;
-        }
+    /// The block's own playlist was just started.
+    fn playlist_plays(&mut self, s: &mut Session, now: i64) {
+        s.music = Music::Started { check_modes_at: Some(now + 2_500) };
+        s.list_left = None;
+        self.new_music_plays(700);
+    }
+
+    /// Something else was just started: what Spotify had lined up is gone.
+    fn new_music_plays(&mut self, look_in_ms: i64) {
+        self.sent = None;
+        self.only_queued_stay();
+        self.queue_stale = true;
+        self.queue_again_at_ms = Some(self.clock.now_ms() + LOOK_AGAIN_MS);
+        self.soon(look_in_ms);
+    }
+
+    async fn play_phase(&mut self, spec: &PhaseSpec, first: Option<&str>) -> Result<(), SpotifyError> {
         let shuffle = spec.order == PlayOrder::Shuffle;
+        // Where to start: at `first` when it is given; otherwise an in-order
+        // source goes on where its last block stopped.
+        let cursor = self.cursors.get(&spec.source.uri).filter(|_| !shuffle).cloned();
+        let start = first.map(str::to_string).or(cursor);
         let req = match spec.source.kind {
             SourceKind::Liked => {
                 let tracks = self.liked_tracks().await?;
                 let mut uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
                 if shuffle {
                     self.rng.shuffle(&mut uris);
-                } else if let Some(c) = self.cursors.get(&spec.source.uri)
-                    && let Some(i) = uris.iter().position(|u| u == c)
-                {
+                }
+                if let Some(i) = start.as_ref().and_then(|start| uris.iter().position(|u| u == start)) {
                     uris.rotate_left(i);
                 }
                 uris.truncate(LIKED_BATCH);
@@ -1034,13 +1230,13 @@ impl Engine {
             SourceKind::Artist => PlayRequest::context(spec.source.uri.clone()),
             SourceKind::Playlist | SourceKind::Album => {
                 let mut r = PlayRequest::context(spec.source.uri.clone());
-                if shuffle {
-                    if let Some(total) = spec.source.total.filter(|t| *t > 1) {
-                        r.offset = Some(Offset::Position(self.rng.below(total as usize) as u32));
+                r.offset = match (start, spec.source.total) {
+                    (Some(start), _) => Some(Offset::Uri(start)),
+                    (None, Some(total)) if shuffle && total > 1 => {
+                        Some(Offset::Position(self.rng.below(total as usize) as u32))
                     }
-                } else if let Some(c) = self.cursors.get(&spec.source.uri) {
-                    r.offset = Some(Offset::Uri(c.clone()));
-                }
+                    _ => None,
+                };
                 r
             }
         };
@@ -1065,15 +1261,45 @@ impl Engine {
         Ok(())
     }
 
+    /// Hand Spotify `list` to play from its first song on, in place of what it
+    /// had lined up.
+    async fn play_list(&mut self, s: &mut Session, list: Vec<Track>) -> Result<(), SpotifyError> {
+        let Some(first) = list.first().map(|t| t.uri.clone()) else { return Ok(()) };
+        let mut req = PlayRequest::tracks(list.iter().map(|t| t.uri.clone()).collect());
+        // With shuffle still on, Spotify could start at any song of the list.
+        req.offset = Some(Offset::Position(0));
+        self.api.play(req).await?;
+        // Shuffle goes off only now: turned off before, it would have changed
+        // which song is next.
+        if self.playback.as_ref().is_none_or(|p| p.shuffle)
+            && let Err(e) = self.api.set_shuffle(false).await
+        {
+            tracing::debug!("set_shuffle failed: {e}");
+        }
+        if let Some(p) = &mut self.playback {
+            p.shuffle = false;
+        }
+        let now = self.clock.now_ms();
+        s.music = Music::Started { check_modes_at: Some(now + 2_500) };
+        s.list_left = Some(list.len());
+        self.sent = Some(Sent { at_ms: now, first, heard: false, seen: false });
+        // The first song leaves both lists when it is seen playing.
+        self.spotify_next.clone_from(&list);
+        self.lineup = list;
+        self.queue_stale = true;
+        self.soon(700);
+        Ok(())
+    }
+
     /// Remember where an in-order source stopped so the next block resumes there.
     fn save_cursor(&mut self, s: &Session, clean: bool) {
-        let spec = &s.phases[s.idx].spec;
-        if spec.order != PlayOrder::InOrder || s.music != Music::Started {
+        let spec = s.spec();
+        if spec.order != PlayOrder::InOrder || !matches!(s.music, Music::Started { .. }) {
             return;
         }
         // After a clean ending the next context track is where we resume; after
         // a cut, the interrupted song starts again.
-        let resume = if clean { self.upcoming.first().map(|t| t.uri.clone()) } else { None };
+        let resume = if clean { self.spotify_next.first().map(|t| t.uri.clone()) } else { None };
         if let Some(uri) = resume.or_else(|| self.current_uri()) {
             self.cursors.insert(spec.source.uri.clone(), uri);
         }
@@ -1083,7 +1309,7 @@ impl Engine {
     async fn advance(&mut self, s: &mut Session) {
         let now = self.clock.now_ms();
         s.phases[s.idx].end_ms = Some(now);
-        self.save_cursor(s, !s.cut);
+        self.save_cursor(s, !matches!(s.ending, Ending::Cut { .. }));
         let restore = s.fade.take().map(|f| f.from);
         s.idx += 1;
         if let Err(e) = self.begin_phase(s).await {
@@ -1096,7 +1322,7 @@ impl Engine {
         }
     }
 
-    /// End the session. `natural` means the timeline ran out (bell and all).
+    /// End the day. `natural` means the timeline ran out (bell and all).
     async fn finish(&mut self, s: &mut Session, natural: bool) {
         let now = self.clock.now_ms();
         if s.phases[s.idx].start_ms.is_some() {
@@ -1122,37 +1348,31 @@ impl Engine {
             let _ = self.api.set_volume(f.from).await;
             self.mirror_volume(f.from);
         }
-        s.status = SessionStatus::Done;
-        s.deadline_ms = None;
-        s.switch_at_ms = None;
-        s.plan = LandingPlan::Continue;
+        s.ending = Ending::Open;
+        self.sent = None;
         let _ = self.events.send(EngineEvent::SessionDone);
         self.soon(600);
     }
 
     async fn set_source(&mut self, index: usize, source: Source, order: Option<PlayOrder>) -> Result<(), EngineError> {
         self.music_unlocked()?;
-        let Some(mut s) = self.session.take() else {
-            return Err(EngineError::Invalid("No day is running.".into()));
+        let over = || EngineError::Invalid("That block is already over.".into());
+        let Some(mut s) = self.take_running() else {
+            return Err(if matches!(self.stage, Stage::Idle) { no_day() } else { over() });
         };
-        let res = if s.status == SessionStatus::Done || index < s.idx || index >= s.phases.len() {
-            Err(EngineError::Invalid("That block is already over.".into()))
+        let res = if index < s.idx || index >= s.phases.len() {
+            Err(over())
         } else {
             let spec = &mut s.phases[index].spec;
             spec.source = source;
             if let Some(o) = order {
                 spec.order = o;
             }
-            if index != s.idx {
-                Ok(())
-            } else if self.playback.as_ref().is_some_and(|p| p.is_playing) {
-                self.start_music(&mut s).await.map_err(EngineError::from)
-            } else {
-                s.music = Music::OnPlay;
-                Ok(())
-            }
+            // The block that is running changes its music right then, paused
+            // or not: choosing music is asking to hear it.
+            if index == s.idx { self.start_music(&mut s, None).await.map_err(EngineError::from) } else { Ok(()) }
         };
-        self.session = Some(s);
+        self.stage = Stage::Running(s);
         res
     }
 
@@ -1160,158 +1380,250 @@ impl Engine {
     // Driving a running session
     // ------------------------------------------------------------------
 
-    async fn drive(&mut self, s: &mut Session) {
+    /// One step of the running day. True when the day is over.
+    async fn drive(&mut self, s: &mut Session) -> bool {
         let now = self.clock.now_ms();
-        s.deadline_ms = None;
-        if s.status == SessionStatus::Done {
-            return;
-        }
+        self.tend_music(s, now).await;
 
-        if let Music::Retry { at_ms } = s.music
-            && now >= at_ms
-        {
-            let _ = self.start_music(s).await;
+        // The end of the day: a fade, then the bell.
+        let day_end = self.day_end(s);
+        if day_end.is_some_and(|(_, end)| now >= end) {
+            self.finish(s, true).await;
+            return true;
         }
+        let winding_down = day_end.is_some_and(|(fade, _)| now >= fade);
+        let playing = matches!(s.music, Music::Started { .. }) && self.is_playing();
 
-        // Shuffle and repeat are set right after playback starts, when a
-        // freshly woken device sometimes ignores them. Check once, a moment later.
-        if let Some(at) = s.modes_check_at_ms
-            && now >= at
-            && let Some(pb) = &self.playback
-            && pb.fetched_at_ms >= at - 1_500
-        {
-            s.modes_check_at_ms = None;
-            let want = s.phases[s.idx].spec.order == PlayOrder::Shuffle;
-            let (shuffle, repeat) = (pb.shuffle, pb.repeat);
-            if shuffle != want && self.api.set_shuffle(want).await.is_ok() {
-                self.queue_stale = true;
-            }
-            if repeat == RepeatMode::Off {
-                let _ = self.api.set_repeat(RepeatMode::Context).await;
-            }
-            if let Some(p) = &mut self.playback {
-                p.shuffle = want;
-                if p.repeat == RepeatMode::Off {
-                    p.repeat = RepeatMode::Context;
-                }
-            }
-        }
-
-        // The end of the day: fade, then stop.
-        if let Some((fade_from, end)) = self.ending(s) {
-            if now >= end {
-                self.finish(s, true).await;
-                return;
-            }
-            s.deadline_ms = Some(if now < fade_from { fade_from } else { end });
-            if now >= fade_from {
-                s.switch_at_ms = None;
-                self.fade_toward(s, end, now).await;
-                return;
-            }
-        }
-        if s.idx + 1 == s.phases.len() {
-            s.plan = LandingPlan::Continue;
-            s.switch_at_ms = None;
-            self.end_fade(s).await;
-            return;
-        }
-
-        // Where does this block land?
-        let cur_uri = self.current_uri();
-        let cur_end = self.playback.as_ref().and_then(|p| p.track_end_ms());
-        let next = self.upcoming.first().map(cand);
-        let pending = s.pending.clone();
-        // Picking the last song is only allowed when the order is shuffled
-        // anyway. "In order" is never reordered: those blocks end on a natural
-        // boundary or with a fade.
-        let may_pick = s.phases[s.idx].spec.order == PlayOrder::Shuffle;
-        let mut pool: Vec<Cand> = Vec::new();
-        for c in self.upcoming.iter().skip(1).map(cand).chain(s.seen.iter().cloned()) {
-            let skip = !may_pick
-                || c.duration_ms > MAX_LANDING_MS
-                || Some(&c.uri) == cur_uri.as_ref()
-                || next.as_ref().is_some_and(|n| n.uri == c.uri)
-                || s.played.contains(&c.uri)
-                || c.duration_ms < 30_000
-                || pool.iter().any(|p| p.uri == c.uri);
-            if !skip {
-                pool.push(c);
-            }
-        }
-        let playing = s.music == Music::Started && self.playback.as_ref().is_some_and(|p| p.is_playing);
-        let plan = match s.plan.at_ms() {
-            // Pausing does not move an end that was already settled.
-            Some(at) if !playing => LandingPlan::Cut { at_ms: at.max(now) },
-            _ => landing::decide(&LandingInput {
-                now_ms: now,
-                target_ms: s.target_ms,
-                window: s.window,
-                cur_end_ms: cur_end.filter(|_| playing),
-                next: next.as_ref(),
-                pending: pending.as_ref(),
-                pool: &pool,
-            }),
+        // Where this block lands. The last block of the day does not land: it
+        // ends on its target, with the fade above.
+        let ending = if winding_down || s.is_last_block() {
+            self.lineup.clone_from(&self.spotify_next);
+            Ending::Open
+        } else {
+            self.land(s, now, playing)
         };
+        s.ending = ending;
 
-        match &plan {
-            LandingPlan::Queue { cand, .. } => {
-                s.switch_at_ms = None;
-                s.cut = false;
-                if cur_end.is_some_and(|e| e - now <= QUEUE_AHEAD_MS) {
-                    match self.api.add_to_queue(&cand.uri).await {
-                        Ok(()) => {
-                            s.pending = Some(cand.clone());
-                            self.queue_stale = true;
-                            self.soon(500);
-                        }
-                        Err(e) => self.problem(e),
-                    }
-                }
-            }
-            LandingPlan::AtTrackEnd { at_ms } => {
-                s.cut = false;
-                s.switch_at_ms = Some(*at_ms - self.settings.lead_ms as i64);
-                // Refresh the position shortly before the boundary: the switch
-                // is timed to the last second of the song.
-                let age = self.playback.as_ref().map(|p| now - p.fetched_at_ms).unwrap_or(0);
-                if !s.precision_done && *at_ms - now <= 12_000 && *at_ms - now > 2_500 && age > 3_000 {
-                    s.precision_done = true;
-                    self.next_sync_ms = now;
-                }
-            }
-            LandingPlan::Cut { at_ms } => {
-                s.cut = true;
-                s.switch_at_ms = Some(*at_ms);
-            }
-            LandingPlan::AfterNext { .. } | LandingPlan::Continue => {
-                s.cut = false;
-                s.switch_at_ms = None;
-            }
+        // There is one fade at most: the day's last minutes, or the seconds
+        // before a song is cut. Whatever else was fading comes back up.
+        let cut_fade = self.settings.cut_fade_secs as i64 * 1000;
+        let fade_to = match (day_end, s.ending) {
+            (Some((fade, end)), _) if now >= fade => Some(end),
+            (_, Ending::Cut { at_ms }) if playing && cut_fade > 0 && now >= at_ms - cut_fade => Some(at_ms),
+            _ => None,
+        };
+        match fade_to {
+            Some(end) if now < end => self.fade_toward(s, end, now).await,
+            // The moment itself: whoever stops the music brings the volume back.
+            Some(_) => {}
+            None => self.end_fade(s).await,
         }
-        s.plan = plan;
-
-        // A cut gets a short fade so it does not sound like a glitch. If the cut
-        // is called off (the person skipped the long song), so is the fade.
-        let fade_ms = self.settings.cut_fade_secs as i64 * 1000;
-        match s.switch_at_ms {
-            Some(at) if s.cut && playing && fade_ms > 0 && now >= at - fade_ms => {
-                if now < at {
-                    self.fade_toward(s, at, now).await;
-                }
-            }
-            _ => self.end_fade(s).await,
+        if winding_down {
+            return false;
         }
 
-        if s.switch_at_ms.is_some_and(|at| now >= at) {
+        let handover = self.handover(s);
+        if self.switch_at(s).is_some_and(|at| now >= at) {
             self.advance(s).await;
+        } else if let Some((_, what)) = handover.filter(|(at, _)| now >= *at) {
+            self.hand_over(s, what).await;
+        } else {
+            // Both happen in the last second of the song that is playing.
+            let lead = self.settings.lead_ms as i64;
+            let song_end = match s.ending {
+                Ending::Boundary { after: 0, at_ms } => Some(at_ms),
+                _ => handover.map(|(at, _)| at + lead),
+            };
+            let stale = self.playback.as_ref().is_some_and(|p| now - p.fetched_at_ms > PRECISE_AGE_MS);
+            if stale && song_end.is_some_and(|end| end - now > 2_500 && end - now <= PRECISE_AHEAD_MS) {
+                self.next_sync_ms = now;
+                // Before a handover, Spotify's own order is read once more too.
+                self.queue_stale |= handover.is_some();
+            }
         }
+        false
+    }
+
+    /// Keep the block's own music going.
+    async fn tend_music(&mut self, s: &mut Session, now: i64) {
+        // Spotify went quiet over a list: back to the playlist itself, at the
+        // song that was due.
+        if !self.lists_work
+            && let Some(sent) = self.sent.take()
+        {
+            let _ = self.start_music(s, Some(&sent.first)).await;
+        }
+        match s.music {
+            Music::Retry { at_ms } if now >= at_ms => {
+                let _ = self.start_music(s, None).await;
+            }
+            // Something plays again, started from Spotify itself.
+            Music::OnPlay if self.is_playing() => {
+                let _ = self.start_music(s, None).await;
+            }
+            Music::Started { check_modes_at: Some(at) } if now >= at => self.check_modes(s, at).await,
+            _ => {}
+        }
+        // A list the engine gave plays from no playlist at all. Once Spotify
+        // names one again, the person started it there and the list is gone.
+        let from_a_playlist = self.playback.as_ref().is_some_and(|p| p.context_uri.is_some());
+        if s.list_left.is_some() && self.sent.is_none() && from_a_playlist {
+            s.list_left = None;
+        }
+    }
+
+    /// Shuffle and repeat are set right after playback starts, when a freshly
+    /// woken device sometimes ignores them. Check once, a moment later.
+    async fn check_modes(&mut self, s: &mut Session, at: i64) {
+        let Some(pb) = self.playback.as_ref().filter(|p| p.fetched_at_ms >= at - 1_500) else { return };
+        let (shuffle, repeat) = (pb.shuffle, pb.repeat);
+        s.music = Music::Started { check_modes_at: None };
+        // A list the engine gave plays in the order it has.
+        let want = s.shuffled() && s.list_left.is_none();
+        if shuffle != want && self.api.set_shuffle(want).await.is_ok() {
+            self.queue_stale = true;
+        }
+        if repeat == RepeatMode::Off {
+            let _ = self.api.set_repeat(RepeatMode::Context).await;
+        }
+        if let Some(p) = &mut self.playback {
+            p.shuffle = want;
+            if p.repeat == RepeatMode::Off {
+                p.repeat = RepeatMode::Context;
+            }
+        }
+    }
+
+    /// Whether the songs after the next one may be put in another order.
+    /// "In order" is never reordered: those blocks end on a natural boundary
+    /// or with a fade.
+    fn rearranging(&self, s: &Session) -> bool {
+        self.lists_work && s.shuffled()
+    }
+
+    /// Where the running block ends, with the upcoming songs put in the order
+    /// that takes.
+    fn land(&mut self, s: &Session, now: i64, playing: bool) -> Ending {
+        let rearranging = self.rearranging(s);
+        if !rearranging {
+            self.lineup.clone_from(&self.spotify_next);
+        }
+        if !playing {
+            return match s.ending {
+                // Pausing does not move an end that was already settled for
+                // the song that was playing.
+                Ending::Boundary { after: 0, at_ms } | Ending::Cut { at_ms } => Ending::Cut { at_ms: at_ms.max(now) },
+                // Otherwise a block without music ends on time.
+                _ if now >= s.target_ms => Ending::Cut { at_ms: now },
+                _ => Ending::Open,
+            };
+        }
+        let next: Vec<Cand> = self.lineup.iter().map(cand).collect();
+        let fit = landing::fit(&FitInput {
+            now_ms: now,
+            target_ms: s.target_ms,
+            window: s.window,
+            cur_end_ms: self.playback.as_ref().and_then(|p| p.track_end_ms()),
+            next: &next,
+            pinned: if rearranging { self.pinned() } else { next.len() },
+        });
+        if !fit.order.iter().copied().eq(0..next.len()) {
+            self.lineup = fit.order.iter().map(|&i| self.lineup[i].clone()).collect();
+        }
+        fit.ending
+    }
+
+    /// When the running block ends and the next one starts, once that is settled.
+    fn switch_at(&self, s: &Session) -> Option<i64> {
+        match s.ending {
+            Ending::Boundary { after: 0, at_ms } => Some(at_ms - self.settings.lead_ms as i64),
+            Ending::Cut { at_ms } => Some(at_ms),
+            _ => None,
+        }
+    }
+
+    /// What has to happen when the song that is playing ends, and when (a
+    /// moment before, like a block switch). Nothing, as long as Spotify's own
+    /// order is the one wanted.
+    fn handover(&self, s: &Session) -> Option<(i64, Handover)> {
+        let pb = self.playback.as_ref()?;
+        let end = pb.track_end_ms()?;
+        let waiting = !matches!(s.music, Music::Started { .. })
+            || self.sent.is_some()
+            // Songs queued by hand play first, and no list can go around them.
+            || self.queued_ahead > 0
+            || self.handover_tried.as_deref() == pb.item.as_ref().map(|t| t.uri.as_str())
+            // The block ends before this song does.
+            || matches!(s.ending, Ending::Boundary { after: 0, .. } | Ending::Cut { .. });
+        if waiting {
+            return None;
+        }
+        let what = match s.list_left {
+            // A list that has run out would start over, and a list is not
+            // "in order".
+            Some(left) if left == 0 || !s.shuffled() => Handover::Playlist,
+            _ if uri_at(&self.lineup, 1) != uri_at(&self.spotify_next, 1) => Handover::List,
+            _ => return None,
+        };
+        Some((end - self.settings.lead_ms as i64, what))
+    }
+
+    async fn hand_over(&mut self, s: &mut Session, what: Handover) {
+        self.handover_tried = self.current_uri();
+        let res = match what {
+            Handover::List => self.play_list(s, self.lineup.clone()).await,
+            Handover::Playlist => {
+                let spec = s.spec().clone();
+                let first = uri_at(&self.lineup, 0).map(str::to_string);
+                let res = self.play_phase(&spec, first.as_deref()).await;
+                if res.is_ok() {
+                    self.playlist_plays(s, self.clock.now_ms());
+                }
+                res
+            }
+        };
+        // The music plays on in Spotify's own order; the next song gets
+        // another try.
+        if let Err(e) = res {
+            self.problem(e);
+        }
+    }
+
+    /// The Next button always plays the song shown as next. Pressing it leaves
+    /// the songs behind that one more time or less, so they are fitted again
+    /// first. This is the list to hand Spotify when its own order no longer
+    /// does; `None` when a plain "next" is enough.
+    fn list_after_skip(&self) -> Option<Vec<Track>> {
+        let s = self.running()?;
+        let now = self.clock.now_ms();
+        let fitting = self.rearranging(s)
+            && !s.is_last_block()
+            && !self.day_end(s).is_some_and(|(fade, _)| now >= fade)
+            && matches!(s.music, Music::Started { .. })
+            && self.is_playing()
+            && self.queued_ahead == 0
+            && self.sent.is_none();
+        if !fitting {
+            return None;
+        }
+        let (first, rest) = self.lineup.split_first()?;
+        let next: Vec<Cand> = rest.iter().map(cand).collect();
+        let fit = landing::fit(&FitInput {
+            now_ms: now,
+            target_ms: s.target_ms,
+            window: s.window,
+            cur_end_ms: Some(now + first.duration_ms),
+            next: &next,
+            pinned: 0,
+        });
+        let list: Vec<Track> = std::iter::once(first).chain(fit.order.iter().map(|&i| &rest[i])).cloned().collect();
+        (uri_at(&list, 1) != uri_at(&self.spotify_next, 1)).then_some(list)
     }
 
     /// When the whole day stops, if the running block decides that:
     /// `(start of the fade, end)`.
-    fn ending(&self, s: &Session) -> Option<(i64, i64)> {
-        let last = s.idx + 1 == s.phases.len();
+    fn day_end(&self, s: &Session) -> Option<(i64, i64)> {
+        let last = s.is_last_block();
         let end = s.anchor_ms.or(last.then_some(s.target_ms))?;
         let start = s.phases[s.idx].start_ms.unwrap_or(s.started_at_ms);
         let room = if last { (end - start) * 2 / 5 } else { i64::MAX };
@@ -1353,16 +1665,15 @@ impl Engine {
     // Snapshots
     // ------------------------------------------------------------------
 
-    fn session_view(&self, s: &Session) -> SessionView {
+    fn session_view(&self, s: &Session, done: bool) -> SessionView {
         let now = self.clock.now_ms();
-        let last = s.idx + 1 == s.phases.len();
-        let done = s.status == SessionStatus::Done;
+        let last = s.is_last_block();
         let cur_end = if done {
             s.phases[s.idx].end_ms.unwrap_or(now)
         } else if last {
             s.anchor_ms.unwrap_or(s.target_ms)
         } else {
-            s.plan.at_ms().unwrap_or(s.target_ms).max(s.target_ms - s.window.early_ms)
+            s.ending.at_ms().unwrap_or(s.target_ms).max(s.target_ms - s.window.early_ms)
         };
         let later: Vec<i64> = s.phases[(s.idx + 1).min(s.phases.len())..].iter().map(|p| p.spec.nominal_ms).collect();
         let projected = day::project_later(cur_end, &later, s.anchor_ms);
@@ -1370,14 +1681,14 @@ impl Engine {
         for (i, p) in s.phases.iter().enumerate() {
             let (start_ms, end_ms, state) = if i < s.idx || (done && i == s.idx) {
                 let st = p.start_ms.unwrap_or(s.started_at_ms);
-                (st, p.end_ms.unwrap_or(st), "done")
+                (st, p.end_ms.unwrap_or(st), PhaseState::Done)
             } else if i == s.idx {
-                (p.start_ms.unwrap_or(now), cur_end, "current")
+                (p.start_ms.unwrap_or(now), cur_end, PhaseState::Current)
             } else if done {
-                (cur_end, cur_end, "upcoming")
+                (cur_end, cur_end, PhaseState::Upcoming)
             } else {
                 let (a, b) = projected[i - s.idx - 1];
-                (a, b, "upcoming")
+                (a, b, PhaseState::Upcoming)
             };
             phases.push(PhaseView {
                 index: i,
@@ -1403,31 +1714,24 @@ impl Engine {
         } else if last {
             LandingView { mode: LandingMode::Final, at_ms: Some(ends_at_ms), track_uri: None }
         } else {
-            match &s.plan {
-                LandingPlan::Continue => LandingView { mode: LandingMode::Open, at_ms: None, track_uri: None },
-                LandingPlan::AtTrackEnd { at_ms } => {
-                    LandingView { mode: LandingMode::TrackEnd, at_ms: Some(*at_ms), track_uri: self.current_uri() }
-                }
-                LandingPlan::AfterNext { at_ms } => LandingView {
-                    mode: if s.pending.is_some() { LandingMode::Landing } else { LandingMode::AfterNext },
-                    at_ms: Some(*at_ms),
-                    track_uri: s
-                        .pending
-                        .as_ref()
-                        .map(|c| c.uri.clone())
-                        .or_else(|| self.upcoming.first().map(|t| t.uri.clone())),
+            match s.ending {
+                Ending::Open => LandingView { mode: LandingMode::Open, at_ms: None, track_uri: None },
+                Ending::Boundary { after, at_ms } => LandingView {
+                    mode: LandingMode::Song,
+                    at_ms: Some(at_ms),
+                    track_uri: match after.checked_sub(1) {
+                        Some(i) => uri_at(&self.lineup, i).map(str::to_string),
+                        None => self.current_uri(),
+                    },
                 },
-                LandingPlan::Queue { cand, at_ms } => {
-                    LandingView { mode: LandingMode::Landing, at_ms: Some(*at_ms), track_uri: Some(cand.uri.clone()) }
-                }
-                LandingPlan::Cut { at_ms } => {
-                    LandingView { mode: LandingMode::Cut, at_ms: Some(*at_ms), track_uri: self.current_uri() }
+                Ending::Cut { at_ms } => {
+                    LandingView { mode: LandingMode::Cut, at_ms: Some(at_ms), track_uri: self.current_uri() }
                 }
             }
         };
         SessionView {
             id: s.id,
-            status: s.status,
+            status: if done { SessionStatus::Done } else { SessionStatus::Running },
             current: s.idx,
             started_at_ms: s.started_at_ms,
             ends_at_ms,
@@ -1436,17 +1740,33 @@ impl Engine {
             timer_ends_ms: if last { ends_at_ms } else { s.target_ms },
             window: s.window,
             landing,
-            locked: s.locked(),
+            locked: !done && s.spec().kind == PhaseKind::Focus,
             phases,
         }
     }
 
     fn publish(&mut self) {
+        let mut playback = self.playback.clone();
+        let session = match &self.stage {
+            Stage::Idle => None,
+            Stage::Running(s) => {
+                // A list the engine gave Spotify is still this block's music:
+                // the same playlist, shuffled, whatever Spotify calls it.
+                if let Some(p) = playback.as_mut().filter(|_| s.list_left.is_some() && s.shuffled()) {
+                    p.shuffle = true;
+                    if s.spec().source.kind != SourceKind::Liked {
+                        p.context_uri = Some(s.spec().source.uri.clone());
+                    }
+                }
+                Some(self.session_view(s, false))
+            }
+            Stage::Done(s) => Some(self.session_view(s, true)),
+        };
         let core = SnapshotCore {
-            playback: self.playback.clone(),
-            upcoming: self.upcoming.clone(),
+            playback,
+            upcoming: self.lineup.iter().take(VIEW).cloned().collect(),
             devices: self.devices.clone(),
-            session: self.session.as_ref().map(|s| self.session_view(s)),
+            session,
             notice: self.notice.clone(),
         };
         let now = self.clock.now_ms();

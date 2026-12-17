@@ -51,6 +51,7 @@ struct State {
     log: Vec<String>,
     fail_next: u32,
     shuffle_locked: bool,
+    lists_broken: bool,
 }
 
 pub struct Sim {
@@ -109,6 +110,7 @@ impl Sim {
                 log: Vec::new(),
                 fail_next: 0,
                 shuffle_locked: false,
+                lists_broken: false,
             }),
         }
     }
@@ -187,6 +189,12 @@ impl Sim {
         self.st.lock().unwrap().shuffle_locked = true;
     }
 
+    /// Accept a list of songs to play, then go quiet instead of playing it.
+    /// Spotify's desktop app did this for some weeks in 2026.
+    pub fn break_lists(&self) {
+        self.st.lock().unwrap().lists_broken = true;
+    }
+
     pub fn set_premium(&self, premium: bool) {
         self.st.lock().unwrap().premium = premium;
     }
@@ -199,6 +207,22 @@ impl Sim {
         }
         st.devices.clear();
         st.playing = false;
+    }
+
+    /// Spotify is opened again on this Mac and plays what it had.
+    pub fn wake_device(&self) {
+        let mut st = self.st.lock().unwrap();
+        st.at_ms = self.clock.now_ms();
+        st.devices = vec![Device {
+            id: "sim-mac".into(),
+            name: "This Mac".into(),
+            kind: "Computer".into(),
+            is_active: true,
+            volume_percent: Some(70),
+            supports_volume: true,
+            is_restricted: false,
+        }];
+        st.playing = st.current.is_some();
     }
 
     pub fn current_uri(&self) -> Option<String> {
@@ -432,6 +456,11 @@ impl SpotifyApi for Sim {
                 st.ctx_uri = Some(uri.clone());
                 Some(t)
             } else if let Some(uris) = &req.uris {
+                if st.lists_broken {
+                    st.playing = false;
+                    st.current = None;
+                    return Ok(());
+                }
                 let t: Vec<Track> = uris.iter().filter_map(|u| st.by_uri.get(u).cloned()).collect();
                 st.ctx_uri = None;
                 Some(t)

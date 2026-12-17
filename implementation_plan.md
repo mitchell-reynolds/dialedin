@@ -1,4 +1,61 @@
-# dialedin 1.0.0: save point and plan
+# dialedin 1.0.0: save points and plan
+
+## Save point 2026-12-17
+
+Stopped to save usage. The work is on branch `claude/determined-franklin-j1nmkl`, in one pull request. Nothing is running.
+
+**To resume cheaply:** "Read implementation_plan.md and continue with 'Still to do' in the 2026-12-17 save point."
+
+### Built
+
+- **Queue (question 1), as you decided.** A block plays its playlist in Spotify as before. The engine keeps two lists: Spotify's upcoming songs, and the same songs in the order dialedin wants (`crates/dialedin-core/src/lineup.rs`). The app shows 5. The next song is never moved. Songs 2 to 5 change places only when the 5 in view would run across the end window (`fit()` in `crates/dialedin-core/src/landing.rs`). A song too long to finish in the block goes to the back, unless it is the next one. Spotify gets the new order when the current song ends, or with the click when Next is pressed in the app. A skip from a media key is corrected when that song ends. "In order" blocks are never rearranged.
+- **Safety net.** Spotify's desktop app was reported to accept a list of songs and then play nothing (about September to November 2026). If that happens, the engine restarts the playlist at the song that was due and stops rearranging for the rest of the day.
+- **Bug 2.** Music chosen for the running block plays right then, paused or not.
+- **Engine state machines.** One `Stage` (idle, running, done), one `Ending` (open, at a song end, cut), one `Music` (started, start on play, retry), and enums for notice codes and block states. Gone: `plan`, `pending`, `switch_at_ms`, `cut`, `precision_done`, `seen`, `played`, `deadline_ms`, `last_uri`.
+
+### Checked
+
+- Pass: `cargo fmt`, `cargo clippy -D warnings`, `cargo test -p dialedin-core` (50 unit tests, 29 whole-day tests on the simulated Spotify), `npm run check`, `npm run build`, `cargo check` of the Mac shell on Linux.
+- **Fails: `npm run e2e`**, at "dragging reorders a day, and dragging down deletes". It fails the same way on the commit before this work (`2a0edc0`) in the cloud container. The browser steps after it have therefore not run against the new engine.
+- **Not run: anything against real Spotify.** Handing Spotify a list of songs is the part to watch on your Mac.
+
+### Still to do
+
+1. Find out why the drag step of the e2e test fails (test or page), then let the rest run.
+2. Try a day on the Mac. Watch: the queue shows 5 songs and the first always plays next; near the end of a block songs 2 to 5 may change places; when Spotify gets a new order, the song that is playing ends about 0.7 s early; the shuffle button stays on.
+3. State machines left:
+   - Sign-in: `conn`, `login` and `auth_error` in `crates/dialedin-core/src/app.rs` into one enum (disconnected with the error, restoring a saved sign-in, signing in with the url, connected with user and demo), sent to the UI as `status.connection`. Touches `Connect.svelte`, `App.svelte`, `Sidebar.svelte`, `SettingsPage.svelte`, `store.svelte.ts`, `src-tauri/src/main.rs` and the tests in `app.rs`.
+   - Pages: `route`, `trail`, `editor` and `picking` in `src/lib/store.svelte.ts` into one union, so picking music belongs to the page that opened it.
+   - One loading helper (loading, ready, failed) for `Spotify.svelte` and `Collection.svelte`.
+4. One-click download, as you decided, without the Apple Developer Program: in `.github/workflows/release.yml` copy the built .dmg to the fixed name `dialedin.dmg` before the release is created; link `https://github.com/mitchell-reynolds/dialedin/releases/latest/download/dialedin.dmg` from the README; remove "Signed & notarized release builds" from the roadmap. The link works once the first `v*` tag is pushed.
+5. Docs: `docs/DESIGN.md` still describes the one-song landing and says the Web Playback SDK is "Not possible". `README.md`, Limits, still says "it queues at most one landing song per block".
+6. Web Playback SDK: one real test on a Mac (see research).
+
+### Choices made while building (say so if you want them otherwise)
+
+- The end window stays hard. The earlier idea "if nothing fits and under about 10% is left, go to the next block" is not built.
+- Rearranging the 5 in view wins over an exact landing that needs a song from further down the playlist.
+- After Next in the app, every song behind the one that starts may change places, also the one that was second.
+- When a list runs out (20 songs; only after several "+5 min" or many skips), the playlist takes over again at the song shown as next.
+- Spotify's Crossfade and Automix overlap the ends of songs. dialedin times its changes to the end of a song, so they should be off. Not written in the README yet.
+
+### Research results (no need to repeat)
+
+- **Spotify's own playlists** (editorial and algorithmic): left out of `GET /me/playlists` and `null` in search (reported); their songs cannot be read (404, in the docs); playing one by its link is reported to work; name and cover come from `https://open.spotify.com/oembed?url=...` without sign-in (checked live).
+- **Queue endpoint:** at most 20 songs, songs queued by hand first, no field that tells them apart.
+- **`play` with a list of songs:** no documented maximum (errors near 750 to 850). With shuffle on, the first song can be random unless `offset: {position: 0}` is sent.
+- **Names and limits:** Development Mode is now "Personal tier": the owner plus five people, owner needs Premium. Since February 2026: search returns 10 at most, `/tracks` became `/items`.
+- **Web Playback SDK in the Mac web view:** two third parties report that it plays, through Apple's FairPlay (a `wry` 0.57 test on macOS 15.7, September 2026; a Go app on macOS 26.5, November 2026). Nobody has documented it inside a Tauri bundle, and it was not tried here: no Mac was attached. Risk: WebKit bug 310577, the next song stalls while the window is hidden; fixed upstream in March 2026. The test: allow `https://sdk.scdn.co` in the CSP, set `backgroundThrottling: "disabled"`, add the `streaming` scope (needs a new sign-in), load the SDK, play to its device. Pass: sound past 30 s, and a second song with the window hidden.
+- **Policy** (read through a fetch service): the SDK is not for commercial use without written approval, and Premium only. Rules that touch dialedin with or without the SDK: no alarm functionality without approval (the bell), no mixing of Spotify audio with other audio, do not replace a core Spotify experience, one Client ID per app (friends each making their own is against the letter of the terms), show cover art and a link back.
+- **Spotify's website inside dialedin** as the Spotify page: does not work. It has no way to talk to the page around it, and Spotify's user guidelines forbid framing.
+- **macOS without notarization:** the first open says "Apple could not verify". Then System Settings, Privacy & Security, Open Anyway, once. Control-click Open stopped working in macOS Sequoia. `xattr -r -d com.apple.quarantine /Applications/dialedin.app` clears it too. Downloading needs nothing special; the 99 USD a year only removes that warning.
+
+### The two bugs you asked about
+
+- **Bug 4.** With a set ending time, the last fade can begin during a block that is not the last one. Pressing "Go to recharge" then brought the volume back and it never faded again, so the day ended at full volume. Phase 1 fixed it (test `skipping_a_block_during_a_finish_time_fade_fades_again`).
+- **Bug 5.** After "Pick Focus Block music" in the pomo editor, leaving for another page and coming back to Spotify still showed the "Choosing" bar, so Use changed a pomo you were no longer editing. Phase 1 fixed it (e2e step "leaving the Spotify pages ends picking").
+
+## Save point 2026-12-16 (earlier; the one above wins where they differ)
 
 Saved 2026-12-16, mid-investigation, to stop spending credits. **No product code has changed.** Nothing is running.
 

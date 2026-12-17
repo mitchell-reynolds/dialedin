@@ -12,6 +12,7 @@ pub mod clock;
 pub mod day;
 pub mod engine;
 pub mod landing;
+pub mod lineup;
 pub mod model;
 pub mod spotify;
 pub mod store;
