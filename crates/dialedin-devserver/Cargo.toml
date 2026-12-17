@@ -1,6 +1,6 @@
 [package]
 name = "dialedin-devserver"
-description = "Runs the DialedIn engine behind HTTP so the UI can be developed and tested in a browser"
+description = "Runs the dialedin engine behind HTTP so the UI can be developed and tested in a browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

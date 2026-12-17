@@ -1,12 +1,12 @@
 //! Domain model: the things a person builds and saves.
 //!
 //! Vocabulary:
-//! - **Focus** and **Rest** are the two sides of a pomo.
-//! - A **Pomo** is one focus block plus one rest block, each with its own music.
-//! - A **Schedule** is an ordered list of pomos (each repeated N times).
-//! - A **Session** is a schedule while it runs (see `engine`).
+//! - A **Pomo** is a Focus Block plus a Recharge Block, each with its own sound.
+//! - A **Day** is a list of pomos. It refers to them by id, so editing a pomo
+//!   changes every day that uses it.
+//! - A **Session** is a day while it runs (see `engine`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Pseudo URI for the user's Liked Songs, which have no public context URI.
 pub const LIKED_URI: &str = "dialedin:liked";
@@ -61,7 +61,7 @@ pub enum PlayOrder {
 #[serde(rename_all = "snake_case")]
 pub enum PhaseKind {
     Focus,
-    Rest,
+    Recharge,
 }
 
 /// One side of a pomo: how long, and what plays.
@@ -75,7 +75,7 @@ pub struct Side {
     pub order: PlayOrder,
 }
 
-/// A saved focus + rest pair.
+/// A saved focus + recharge pair.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Pomo {
     pub id: String,
@@ -83,35 +83,50 @@ pub struct Pomo {
     #[serde(default)]
     pub description: String,
     pub focus: Side,
-    pub rest: Side,
+    #[serde(alias = "rest")]
+    pub recharge: Side,
 }
 
-impl Pomo {
-    pub fn total_secs(&self) -> u32 {
-        self.focus.secs + self.rest.secs
+/// A named list of pomos, by id. One pomo may be in it several times.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Day {
+    /// Empty until the day is saved.
+    pub id: String,
+    pub name: String,
+    #[serde(alias = "entries", deserialize_with = "pomo_ids")]
+    pub pomos: Vec<String>,
+}
+
+/// Before 1.0 the list held `{pomo_id, repeat}` instead of plain ids.
+fn pomo_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Item {
+        Id(String),
+        Repeated {
+            #[serde(alias = "split_id")]
+            pomo_id: String,
+            repeat: usize,
+        },
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ScheduleEntry {
-    pub pomo: Pomo,
-    pub repeat: u32,
+    let items = Vec::<Item>::deserialize(d)?.into_iter();
+    Ok(items
+        .flat_map(|i| match i {
+            Item::Id(id) => vec![id],
+            Item::Repeated { pomo_id, repeat } => vec![pomo_id; repeat.min(24)],
+        })
+        .collect())
 }
 
 /// What the person asks the engine to run.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct SchedulePlan {
-    pub entries: Vec<ScheduleEntry>,
+pub struct DayPlan {
+    pub pomos: Vec<Pomo>,
     /// Optional hard finish time (epoch millis). The last block fades out and
     /// the bell rings at this moment.
     #[serde(default)]
     pub finish_at_ms: Option<i64>,
-}
-
-impl SchedulePlan {
-    pub fn nominal_secs(&self) -> u64 {
-        self.entries.iter().map(|e| e.pomo.total_secs() as u64 * e.repeat as u64).sum()
-    }
 }
 
 /// A named rhythm offered when a pomo is made.
@@ -119,7 +134,8 @@ impl SchedulePlan {
 pub struct Preset {
     pub name: String,
     pub focus_min: u32,
-    pub rest_min: u32,
+    #[serde(alias = "rest_min")]
+    pub recharge_min: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -128,7 +144,7 @@ pub struct Settings {
     pub presets: Vec<Preset>,
     /// Length of the fade before the final bell, in seconds.
     pub wind_down_secs: u32,
-    /// Ring the bell when the schedule ends.
+    /// Ring the bell when the day ends.
     pub bell: bool,
     /// How long before a song's end the switch command is sent, in millis.
     pub lead_ms: u32,
@@ -136,16 +152,16 @@ pub struct Settings {
     pub cut_fade_secs: u32,
     /// Try to open the Spotify app in the background when no device is found.
     pub launch_spotify: bool,
-    /// Pause the music when the schedule ends (after the fade).
+    /// Pause the music when the day ends (after the fade).
     pub pause_at_end: bool,
     pub tutorial_seen: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let preset = |name: &str, focus_min, rest_min| Preset { name: name.into(), focus_min, rest_min };
+        let preset = |name: &str, focus_min, recharge_min| Preset { name: name.into(), focus_min, recharge_min };
         Settings {
-            presets: vec![preset("Manager mode", 25, 5), preset("Maker mode", 45, 15), preset("Deep work", 75, 33)],
+            presets: vec![preset("Manager mode", 25, 5), preset("Maker mode", 45, 15), preset("Deep Work", 90, 25)],
             wind_down_secs: 150,
             bell: true,
             lead_ms: 700,
@@ -157,23 +173,20 @@ impl Default for Settings {
     }
 }
 
-/// Validation errors a plan can have before it starts.
-pub fn validate_plan(plan: &SchedulePlan) -> Result<(), String> {
-    if plan.entries.is_empty() {
-        return Err("Add at least one pomo to the schedule.".into());
+/// What can be wrong with pomos that are about to run.
+pub fn validate(pomos: &[Pomo]) -> Result<(), String> {
+    if pomos.is_empty() {
+        return Err("Add at least one pomo to your day.".into());
     }
-    for e in &plan.entries {
-        if e.repeat == 0 {
-            return Err(format!("\"{}\" is set to repeat 0 times.", e.pomo.name));
+    for p in pomos {
+        if p.focus.secs < 60 {
+            return Err(format!("\"{}\" needs at least 1 minute of focus.", p.name));
         }
-        if e.pomo.focus.secs < 60 {
-            return Err(format!("\"{}\" needs at least 1 minute of focus.", e.pomo.name));
+        if p.focus.source.is_none() {
+            return Err(format!("Pick focus music for \"{}\".", p.name));
         }
-        if e.pomo.focus.source.is_none() {
-            return Err(format!("Pick focus music for \"{}\".", e.pomo.name));
-        }
-        if e.pomo.rest.secs > 0 && e.pomo.rest.source.is_none() {
-            return Err(format!("Pick rest music for \"{}\".", e.pomo.name));
+        if p.recharge.secs > 0 && p.recharge.source.is_none() {
+            return Err(format!("Pick recharge sounds for \"{}\".", p.name));
         }
     }
     Ok(())

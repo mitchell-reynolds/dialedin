@@ -7,14 +7,14 @@ import type {
   AlbumSummary,
   AppEvent,
   ArtistSummary,
+  Day,
+  DayPlan,
   PhaseKind,
   PlaylistSummary,
+  Pomo,
   Route,
   Snapshot,
   Source,
-  Pomo,
-  ScheduleDraft,
-  SchedulePlan,
   Status,
 } from "./types";
 
@@ -24,12 +24,21 @@ export interface Toast {
   message: string;
 }
 
-/** Choosing music for a side of the pomo being edited, or for block `index` of the running schedule. */
+/** Choosing music for a side of the pomo being edited, or for block `index` of the running day. */
 export type Picking = { side: PhaseKind } & ({ target: "editor" } | { target: "session"; index: number });
 
 export interface Editor {
+  /** Without an id until it is saved. */
   pomo: Pomo;
-  isNew: boolean;
+  /** Put the pomo at the end of the day once it is saved. */
+  forDay: boolean;
+}
+
+/** How many pomos, and how many days, can be saved. The core enforces it. */
+export const MAX_SAVED = 10;
+
+function blankDay(): Day {
+  return { id: "", name: "", pomos: [] };
 }
 
 export const app = $state({
@@ -42,7 +51,10 @@ export const app = $state({
   route: { name: "home" } as Route,
   trail: [] as Route[],
   pomos: [] as Pomo[],
-  draft: { entries: [] } as ScheduleDraft,
+  days: [] as Day[],
+  /** The day on the setup page, and the time it has to end ("HH:MM", or empty). */
+  day: blankDay(),
+  endsAt: "",
   editor: null as Editor | null,
   picking: null as Picking | null,
   toasts: [] as Toast[],
@@ -53,7 +65,7 @@ export const app = $state({
 let snapAt = performance.now();
 let toastId = 0;
 let ticker: ReturnType<typeof setInterval> | undefined;
-let saveDraftTimer: ReturnType<typeof setTimeout> | undefined;
+let saveDayTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** The engine's clock, extrapolated from the last snapshot. */
 export function engineNow(): number {
@@ -108,7 +120,9 @@ export async function init() {
     app.status = await rpc<Status>("app.status");
     takeSnapshot(await rpc<Snapshot | null>("app.snapshot"));
     app.pomos = await rpc<Pomo[]>("pomos.list");
-    app.draft = await rpc<ScheduleDraft>("schedule.get");
+    const known = (d: Day) => ({ ...d, pomos: d.pomos.filter((id) => app.pomos.some((p) => p.id === id)) });
+    app.days = (await rpc<Day[]>("days.list")).map(known);
+    app.day = known(await rpc<Day>("day.get"));
     if (app.status.connection === "connected" && !app.status.settings.tutorial_seen) app.help = true;
   } catch {
     app.offline = true;
@@ -191,10 +205,16 @@ export function playback() {
   return app.snap?.playback ?? null;
 }
 
+/** The day that is running, if one is. */
+export function live() {
+  const s = session();
+  return s && s.status !== "done" ? s : null;
+}
+
 /** Seconds left in the running block: the one countdown every view shows. Negative while a last song runs over. */
 export function secsLeft(): number {
-  const s = session();
-  return s && s.status !== "done" ? Math.ceil((s.timer_ends_ms - app.now) / 1000) : 0;
+  const s = live();
+  return s ? Math.ceil((s.timer_ends_ms - app.now) / 1000) : 0;
 }
 
 /** Song position right now, in millis. */
@@ -203,12 +223,6 @@ export function progressMs(): number {
   if (!pb?.item) return 0;
   if (!pb.is_playing) return pb.progress_ms;
   return Math.max(0, Math.min(pb.item.duration_ms, pb.progress_ms + (app.now - pb.fetched_at_ms)));
-}
-
-/** True while a focus block runs and its music cannot be swapped. */
-export function focusLocked(): boolean {
-  const s = app.snap?.session;
-  return !!s && s.locked && s.status !== "done";
 }
 
 // ---- Sources ----
@@ -251,6 +265,7 @@ export const sourceOf = {
 // ---- Player ----
 
 export async function play(source: Source, trackUri?: string) {
+  names[source.uri] = source.name;
   await call("player.play", { source, track_uri: trackUri ?? null });
 }
 
@@ -259,17 +274,39 @@ export async function togglePlay() {
   await call(pb?.is_playing ? "player.pause" : "player.resume");
 }
 
+/** Names of what was played, by uri. Null: Spotify was asked and does not say. */
+const names = $state<Record<string, string | null>>({});
+
+/** The playlist, album or artist behind the current song. */
+export function playingFrom(): string {
+  const pb = playback();
+  const s = live();
+  const block = s?.phases[s.current].source;
+  const uri = pb?.context_uri;
+  // Liked Songs play as a plain list of songs, so Spotify names no context.
+  if (block && (block.uri === uri || (block.kind === "liked" && !uri))) return block.name;
+  return (uri && names[uri]) || (pb?.item?.album?.name ?? "");
+}
+
+/** Find out what music started outside dialedin is called. */
+export async function learnName(uri: string) {
+  if (uri in names) return;
+  names[uri] = null;
+  names[uri] = (await call<string | null>("catalog.name", { uri }, true)) ?? null;
+}
+
 // ---- Pomos ----
 
-export function editPomo(pomo?: Pomo) {
+/** Open a pomo, or a new one. */
+export function editPomo(pomo?: Pomo, forDay = false) {
   const blank: Pomo = {
     id: "",
     name: "",
     description: "",
     focus: { secs: 45 * 60, source: null, order: "shuffle" },
-    rest: { secs: 15 * 60, source: null, order: "shuffle" },
+    recharge: { secs: 15 * 60, source: null, order: "shuffle" },
   };
-  app.editor = pomo ? { pomo: $state.snapshot(pomo) as Pomo, isNew: false } : { pomo: blank, isNew: true };
+  app.editor = { pomo: pomo ? ($state.snapshot(pomo) as Pomo) : blank, forDay };
   go({ name: "editor" });
 }
 
@@ -278,97 +315,137 @@ export function closeEditor() {
   goHome();
 }
 
-/** The window a block of `secs` may end in: [earliest, latest] in seconds. */
-export function landingWindow(secs: number): [number, number] {
-  const early = Math.min(secs * 0.05, 150);
-  const late = Math.min(Math.max(secs * 0.1, 45), 300);
-  return [secs - early, secs + late];
-}
-
-export async function saveEditor(): Promise<boolean> {
+export async function saveEditor() {
   const ed = app.editor;
-  if (!ed) return false;
+  if (!ed) return;
   // A pomo nobody named is called after its focus music.
   const name = ed.pomo.name.trim() || ed.pomo.focus.source?.name;
   const pomo = { ...$state.snapshot(ed.pomo), name };
   const saved = await call<Pomo>("pomos.save", { pomo });
-  if (!saved) return false;
-  const i = app.pomos.findIndex((s) => s.id === saved.id);
-  if (i >= 0) app.pomos[i] = saved;
-  else app.pomos.push(saved);
-  if (ed.isNew && app.draft.entries.length === 0) addToDraft(saved.id);
+  if (!saved) return;
+  const firstEver = app.pomos.length === 0;
+  putFirst(app.pomos, saved);
   closeEditor();
-  toast("info", `Saved "${saved.name}".`);
-  return true;
+  if (ed.forDay || firstEver) await addToDay(saved);
+  else toast("info", `Saved "${saved.name}".`);
+}
+
+/** Show a saved pomo or day: in place, or at the top if it is new. */
+function putFirst<T extends { id: string }>(list: T[], item: T) {
+  const i = list.findIndex((x) => x.id === item.id);
+  if (i >= 0) list[i] = item;
+  else list.unshift(item);
 }
 
 export async function deletePomo(id: string) {
   if ((await call("pomos.delete", { id })) === undefined) return;
   app.pomos = app.pomos.filter((s) => s.id !== id);
-  app.draft.entries = app.draft.entries.filter((e) => e.pomo_id !== id);
+  for (const day of [app.day, ...app.days]) day.pomos = day.pomos.filter((p) => p !== id);
 }
 
-// ---- The schedule being built ----
+// ---- Days ----
 
-function persistDraft() {
-  clearTimeout(saveDraftTimer);
-  saveDraftTimer = setTimeout(() => void call("schedule.set", { schedule: $state.snapshot(app.draft) }, true), 300);
+/** The setup page's day with its pomos filled in. */
+export function dayPomos(): Pomo[] {
+  return app.day.pomos.flatMap((id) => app.pomos.find((p) => p.id === id) ?? []);
 }
 
-function addToDraft(pomoId: string) {
-  const last = app.draft.entries[app.draft.entries.length - 1];
-  if (last && last.pomo_id === pomoId) last.repeat += 1;
-  else app.draft.entries.push({ pomo_id: pomoId, repeat: 1 });
-  persistDraft();
+function keepDay() {
+  clearTimeout(saveDayTimer);
+  saveDayTimer = setTimeout(() => void call("day.set", { day: $state.snapshot(app.day) }, true), 300);
 }
 
-/** Add a pomo to the end: of the running schedule if there is one, else of the one being built. */
-export async function addToSchedule(pomoId: string) {
-  if (!session() || session()!.status === "done") return addToDraft(pomoId);
-  const pomo = app.pomos.find((p) => p.id === pomoId);
-  if (!pomo) return;
-  const entries = [{ pomo: $state.snapshot(pomo), repeat: 1 }];
-  if ((await call("session.append", { entries })) !== undefined) toast("info", `Added "${pomo.name}" to the end.`);
+/** Put a saved day, or an empty one, on the setup page. */
+export function openDay(day: Day = blankDay()) {
+  if (live()) return toast("info", "A day is running. End it to open another.");
+  if (session()) void call("session.dismiss");
+  app.day = $state.snapshot(day) as Day;
+  app.endsAt = "";
+  keepDay();
+  goHome();
 }
 
-export function setRepeat(index: number, repeat: number) {
-  if (repeat <= 0) app.draft.entries.splice(index, 1);
-  else app.draft.entries[index].repeat = Math.min(repeat, 24);
-  persistDraft();
+export function nameDay(name: string) {
+  app.day.name = name;
+  keepDay();
 }
 
-export function moveEntry(index: number, by: number) {
-  const to = index + by;
-  if (to < 0 || to >= app.draft.entries.length) return;
-  const [e] = app.draft.entries.splice(index, 1);
-  app.draft.entries.splice(to, 0, e);
-  persistDraft();
+/** Whether the setup page's day differs from the saved one, or was never saved. */
+export function dayChanged(): boolean {
+  const saved = app.days.find((d) => d.id === app.day.id);
+  return !saved || saved.name !== app.day.name.trim() || saved.pomos.join() !== app.day.pomos.join();
 }
 
-export function clearSchedule() {
-  app.draft.entries = [];
-  persistDraft();
+export async function saveDay() {
+  const saved = await call<Day>("days.save", { day: { ...$state.snapshot(app.day), name: app.day.name.trim() } });
+  if (!saved) return;
+  putFirst(app.days, saved);
+  app.day = structuredClone(saved);
+  keepDay();
+  toast("info", `Saved "${saved.name}".`);
 }
 
-/** The draft with real pomos filled in, ready to preview or start. `finishAt` is "HH:MM". */
-export function buildPlan(finishAt: string | null = null): SchedulePlan {
-  const entries = app.draft.entries
-    .map((e) => ({ pomo: app.pomos.find((s) => s.id === e.pomo_id), repeat: e.repeat }))
-    .filter((e): e is { pomo: Pomo; repeat: number } => !!e.pomo)
-    .map((e) => ({ pomo: $state.snapshot(e.pomo) as Pomo, repeat: e.repeat }));
-  return { entries, finish_at_ms: finishAt ? nextClockTime(finishAt, app.now) : null };
+export async function deleteDay() {
+  const { id } = app.day;
+  if ((await call("days.delete", { id })) === undefined) return;
+  app.days = app.days.filter((d) => d.id !== id);
+  openDay();
 }
 
-export async function startSchedule(finishAt: string | null = null) {
+/** Add a pomo to the end: of the running day if there is one, else of the one being set up. */
+export async function addToDay(pomo: Pomo) {
+  if (live()) {
+    if ((await call("session.append", { pomos: [$state.snapshot(pomo)] })) === undefined) return;
+  } else {
+    app.day.pomos.push(pomo.id);
+    keepDay();
+  }
+  // On the setup page the bar shows it.
+  if (session() || app.route.name !== "home") toast("info", `Added "${pomo.name}" to your day.`);
+}
+
+/** Move pomo `at` of the setup page's day, or drop it when `to` is null. */
+export function rearrangeDay(at: number, to: number | null) {
+  const [id] = app.day.pomos.splice(at, 1);
+  if (to != null) app.day.pomos.splice(to, 0, id);
+  keepDay();
+}
+
+/** The same for a pomo of the running day. `to` counts only the pomos that have not started. */
+export async function rearrangeSession(entry: number, to: number | null) {
+  const s = live();
+  if (!s) return;
+  // Show it at once. The engine's next snapshot confirms it.
+  const running = s.phases[s.current].entry;
+  const first = s.phases.findIndex((p) => p.state === "upcoming" && p.entry !== running);
+  const later = s.phases.slice(first);
+  const order = [...new Set(later.map((p) => p.entry))].filter((e) => e !== entry);
+  if (to != null) order.splice(to, 0, entry);
+  s.phases = [...s.phases.slice(0, first), ...order.flatMap((e) => later.filter((p) => p.entry === e))].map((p, index) => ({ ...p, index }));
+  const ok = await (to == null ? call("session.remove", { entry }) : call("session.move", { entry, to }));
+  if (ok === undefined) takeSnapshot((await call<Snapshot | null>("app.snapshot", {}, true)) ?? null);
+}
+
+export function buildPlan(): DayPlan {
+  const pomos = dayPomos().map((p) => $state.snapshot(p) as Pomo);
+  return { pomos, finish_at_ms: nextClockTime(app.endsAt, app.now) };
+}
+
+export async function startDay() {
   app.starting = true;
-  const ok = await call("session.start", { plan: buildPlan(finishAt) });
+  const ok = await call("session.start", { plan: buildPlan() });
   app.starting = false;
-  if (ok !== undefined) goHome();
+  if (ok === undefined) return;
+  app.endsAt = "";
+  goHome();
 }
 
 // ---- Picking music for a block ----
 
 export function pickFor(picking: Picking) {
+  if (picking.target === "session" && session()?.locked) {
+    return toast("info", "Music is locked in until this Focus Block ends.");
+  }
   go({ name: "spotify" });
   app.picking = picking;
 }
@@ -386,7 +463,7 @@ export async function choose(source: Source) {
   } else {
     if ((await call("session.set_source", { index: p.index, source })) === undefined) return;
     show({ name: "home" });
-    toast("info", `That ${p.side === "focus" ? "Focus" : "Rest"} Block now plays "${source.name}".`);
+    toast("info", `That ${p.side === "focus" ? "Focus" : "Recharge"} Block now plays "${source.name}".`);
   }
 }
 

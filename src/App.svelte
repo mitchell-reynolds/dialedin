@@ -3,17 +3,19 @@
   import { app, call, init, togglePlay } from "./lib/store.svelte";
   import Collection from "./components/Collection.svelte";
   import Connect from "./components/Connect.svelte";
+  import Day from "./components/Day.svelte";
   import HowItWorks from "./components/HowItWorks.svelte";
   import PickBar from "./components/PickBar.svelte";
   import PlayerBar from "./components/PlayerBar.svelte";
   import PomoEditor from "./components/PomoEditor.svelte";
-  import Schedule from "./components/Schedule.svelte";
   import SettingsPage from "./components/SettingsPage.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import Spotify from "./components/Spotify.svelte";
   import Toasts from "./components/Toasts.svelte";
+  import { startZoom } from "./lib/zoom";
 
   onMount(() => {
+    startZoom();
     void init();
   });
 
@@ -72,7 +74,7 @@
         {:else if route.name === "settings"}
           <SettingsPage />
         {:else}
-          <Schedule />
+          <Day />
         {/if}
       </div>
     </main>

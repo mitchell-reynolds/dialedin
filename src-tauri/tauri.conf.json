@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "dialedin",
-  "version": "0.1.0",
   "identifier": "io.github.mitchell-reynolds.dialedin",
   "build": {
     "beforeDevCommand": "npm run dev",

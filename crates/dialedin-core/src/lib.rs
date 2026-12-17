@@ -1,18 +1,18 @@
-//! DialedIn core: a focus timer that runs on Spotify playlists.
+//! dialedin core: a pomodoro timer that plays your focus music and recharge sounds.
 //!
-//! - `model`: splits, stacks, settings.
+//! - `model`: pomos, days, settings.
 //! - `landing`: where a block ends (pure, heavily tested).
-//! - `schedule`: stack to timeline, with an optional fixed finish time.
-//! - `engine`: the async task that runs a session against Spotify.
+//! - `day`: a day as a timeline, with an optional set ending time.
+//! - `engine`: the async task that runs a day against Spotify.
 //! - `spotify`: the API trait, the HTTP client, PKCE auth, and a simulator.
 //! - `app`: persistence and the JSON command surface used by the UI shells.
 
 pub mod app;
 pub mod clock;
+pub mod day;
 pub mod engine;
 pub mod landing;
 pub mod model;
-pub mod schedule;
 pub mod spotify;
 pub mod store;
 pub mod util;

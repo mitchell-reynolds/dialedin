@@ -1,4 +1,4 @@
-//! Turning a schedule into a timeline.
+//! Turning a day into a timeline.
 //!
 //! Without a finish time each block simply runs for its nominal length from the
 //! moment it starts, so a session drifts a little long (songs are allowed to
@@ -6,7 +6,7 @@
 //! are rescaled every time a block starts, so the drift is absorbed and the
 //! last block ends exactly on the anchor.
 
-use crate::model::{PhaseKind, PlayOrder, SchedulePlan, Source};
+use crate::model::{DayPlan, PhaseKind, PlayOrder, Pomo, Source};
 use serde::Serialize;
 
 /// Blocks are never squeezed or stretched beyond these factors. Outside this
@@ -16,11 +16,8 @@ pub const SCALE_MAX: f64 = 1.5;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PhaseSpec {
-    pub index: usize,
-    /// Which schedule entry this block came from.
+    /// Which pomo of the day this block belongs to. It stays the same when pomos move.
     pub entry: usize,
-    /// Which repeat of that entry (0-based).
-    pub round: u32,
     pub pomo_id: String,
     pub pomo_name: String,
     pub kind: PhaseKind,
@@ -29,29 +26,25 @@ pub struct PhaseSpec {
     pub order: PlayOrder,
 }
 
-/// Expand a plan into its ordered blocks. Sides without music or with zero
-/// length are skipped (a pomo may have no rest).
-pub fn expand(plan: &SchedulePlan) -> Vec<PhaseSpec> {
+/// The ordered blocks of these pomos. Sides without music or with zero length
+/// are skipped (a pomo may have no recharge).
+pub fn expand(pomos: &[Pomo]) -> Vec<PhaseSpec> {
     let mut out = Vec::new();
-    for (entry, e) in plan.entries.iter().enumerate() {
-        for round in 0..e.repeat {
-            for (kind, side) in [(PhaseKind::Focus, &e.pomo.focus), (PhaseKind::Rest, &e.pomo.rest)] {
-                let Some(source) = side.source.clone() else { continue };
-                if side.secs == 0 {
-                    continue;
-                }
-                out.push(PhaseSpec {
-                    index: out.len(),
-                    entry,
-                    round,
-                    pomo_id: e.pomo.id.clone(),
-                    pomo_name: e.pomo.name.clone(),
-                    kind,
-                    nominal_ms: side.secs as i64 * 1000,
-                    source,
-                    order: side.order,
-                });
+    for (entry, p) in pomos.iter().enumerate() {
+        for (kind, side) in [(PhaseKind::Focus, &p.focus), (PhaseKind::Recharge, &p.recharge)] {
+            let Some(source) = side.source.clone() else { continue };
+            if side.secs == 0 {
+                continue;
             }
+            out.push(PhaseSpec {
+                entry,
+                pomo_id: p.id.clone(),
+                pomo_name: p.name.clone(),
+                kind,
+                nominal_ms: side.secs as i64 * 1000,
+                source,
+                order: side.order,
+            });
         }
     }
     out
@@ -121,14 +114,14 @@ pub struct Preview {
     pub nominal_ms: i64,
     /// 1.0 unless a finish time rescales the blocks.
     pub scale: f64,
-    /// False when the schedule cannot be scaled enough to meet the finish time;
+    /// False when the day cannot be scaled enough to meet the finish time;
     /// the session will then stop at the finish time wherever it is.
     pub fits: bool,
 }
 
 /// What the timeline would look like if the plan started at `now_ms`.
-pub fn preview(plan: &SchedulePlan, now_ms: i64) -> Preview {
-    let phases = expand(plan);
+pub fn preview(plan: &DayPlan, now_ms: i64) -> Preview {
+    let phases = expand(&plan.pomos);
     let nominal: Vec<i64> = phases.iter().map(|p| p.nominal_ms).collect();
     let total: i64 = nominal.iter().sum();
     let (scale, fits) = match plan.finish_at_ms {
@@ -158,23 +151,10 @@ pub fn preview(plan: &SchedulePlan, now_ms: i64) -> Preview {
     Preview { blocks, start_ms: now_ms, end_ms, nominal_ms: total, scale, fits }
 }
 
-/// How many repeats of a pomo best fill `avail_ms`, and the scale it implies.
-pub fn suggest_repeat(avail_ms: i64, pomo_ms: i64) -> (u32, f64) {
-    if pomo_ms <= 0 || avail_ms <= 0 {
-        return (1, 1.0);
-    }
-    let ratio = avail_ms as f64 / pomo_ms as f64;
-    let lo = (ratio.floor() as u32).max(1);
-    let hi = lo + 1;
-    let dist = |n: u32| (ratio / n as f64).ln().abs();
-    let n = if dist(lo) <= dist(hi) { lo } else { hi };
-    (n, ratio / n as f64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Pomo, ScheduleEntry, Side};
+    use crate::model::Side;
 
     const MIN: i64 = 60_000;
 
@@ -189,42 +169,29 @@ mod tests {
         }
     }
 
-    fn pomo(name: &str, focus_min: u32, rest_min: u32) -> Pomo {
+    fn pomo(name: &str, focus_min: u32, recharge_min: u32) -> Pomo {
         Pomo {
             id: name.into(),
             name: name.into(),
             description: String::new(),
             focus: Side { secs: focus_min * 60, source: Some(src("f")), order: PlayOrder::Shuffle },
-            rest: Side { secs: rest_min * 60, source: Some(src("r")), order: PlayOrder::Shuffle },
+            recharge: Side { secs: recharge_min * 60, source: Some(src("r")), order: PlayOrder::Shuffle },
         }
     }
 
-    fn plan(entries: &[(&str, u32, u32, u32)], finish: Option<i64>) -> SchedulePlan {
-        SchedulePlan {
-            entries: entries
-                .iter()
-                .map(|(n, f, r, rep)| ScheduleEntry { pomo: pomo(n, *f, *r), repeat: *rep })
-                .collect(),
+    fn plan(entries: &[(&str, u32, u32, u32)], finish: Option<i64>) -> DayPlan {
+        DayPlan {
+            pomos: entries.iter().flat_map(|(n, f, r, times)| vec![pomo(n, *f, *r); *times as usize]).collect(),
             finish_at_ms: finish,
         }
     }
 
     #[test]
-    fn expand_orders_blocks_and_skips_empty_rest() {
+    fn expand_orders_blocks_and_skips_empty_recharge() {
         let p = plan(&[("metal", 45, 15, 2), ("sprint", 25, 0, 1)], None);
-        let phases = expand(&p);
-        let kinds: Vec<_> = phases.iter().map(|p| (p.entry, p.round, p.kind)).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                (0, 0, PhaseKind::Focus),
-                (0, 0, PhaseKind::Rest),
-                (0, 1, PhaseKind::Focus),
-                (0, 1, PhaseKind::Rest),
-                (1, 0, PhaseKind::Focus),
-            ]
-        );
-        assert_eq!(phases[4].index, 4);
+        let kinds: Vec<_> = expand(&p.pomos).iter().map(|p| (p.entry, p.kind)).collect();
+        use PhaseKind::{Focus, Recharge};
+        assert_eq!(kinds, vec![(0, Focus), (0, Recharge), (1, Focus), (1, Recharge), (2, Focus)]);
     }
 
     #[test]
@@ -254,7 +221,7 @@ mod tests {
 
     #[test]
     fn drift_is_absorbed_at_each_block_start() {
-        // Second block starts 3 minutes late; 15 min rest + 2 h later, anchor fixed.
+        // Second block starts 3 minutes late; 15 min recharge + 2 h later, anchor fixed.
         let anchor = 180 * MIN;
         let now = 48 * MIN;
         let end = target_end(now, 15 * MIN, 120 * MIN, Some(anchor));
@@ -269,24 +236,12 @@ mod tests {
 
     #[test]
     fn impossible_fit_is_reported_and_clamped() {
-        // 3 h schedule, 1 h available: cannot squeeze below 50%.
+        // A 3 h day, 1 h available: cannot squeeze below 50%.
         let p = plan(&[("metal", 45, 15, 3)], Some(60 * MIN));
         let pv = preview(&p, 0);
         assert!(!pv.fits);
         assert_eq!(pv.scale, SCALE_MIN);
         assert_eq!(pv.end_ms, 60 * MIN);
         assert!(pv.blocks.iter().all(|b| b.end_ms <= 60 * MIN));
-    }
-
-    #[test]
-    fn suggest_repeat_picks_the_least_distortion() {
-        // 173 min of 60-min pomos: 3 repeats at 96%.
-        let (n, s) = suggest_repeat(173 * MIN, 60 * MIN);
-        assert_eq!(n, 3);
-        assert!((s - 173.0 / 180.0).abs() < 1e-9);
-        // 150 min: 3 at 83% beats 2 at 125%.
-        assert_eq!(suggest_repeat(150 * MIN, 60 * MIN).0, 3);
-        // 40 min: one short pomo.
-        assert_eq!(suggest_repeat(40 * MIN, 60 * MIN).0, 1);
     }
 }

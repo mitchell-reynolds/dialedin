@@ -3,8 +3,8 @@
 </script>
 
 {#if app.picking}
-  <div class="pick" class:rest={app.picking.side === "rest"}>
-    <span>Choosing <b>{app.picking.side === "focus" ? "Focus" : "Rest"} Block music</b>. Open a playlist, album or artist, or press Use on any tile.</span>
+  <div class="pick" class:recharge={app.picking.side === "recharge"}>
+    <span>Choosing <b>{app.picking.side === "focus" ? "focus music" : "recharge sounds"}</b>. Open a playlist, album or artist, or press Use on any tile.</span>
     <button class="btn" onclick={cancelPick}>Cancel</button>
   </div>
 {/if}
@@ -25,7 +25,7 @@
     color: var(--focus);
     font-weight: 600;
   }
-  .rest b {
-    color: var(--rest);
+  .recharge b {
+    color: var(--recharge);
   }
 </style>

@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the macOS app. Runs when a version tag is pushed (v0.1.0, ...) or when
+# Builds the macOS app. Runs when a version tag (v*) is pushed or when
 # started by hand from the Actions tab. macOS runners are billed at a higher
 # rate on private repositories, which is why this does not run on every push.
 on:

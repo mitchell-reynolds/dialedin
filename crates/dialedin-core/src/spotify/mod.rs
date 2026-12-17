@@ -1,4 +1,4 @@
-//! The slice of the Spotify Web API that DialedIn needs, as a trait.
+//! The slice of the Spotify Web API that dialedin needs, as a trait.
 //!
 //! Two implementations exist: `http::HttpSpotify` talks to the real API, and
 //! `sim::Sim` is an in-process simulated Spotify used by the tests and by demo
@@ -195,6 +195,9 @@ pub struct ArtistSummary {
     pub image_url: Option<String>,
 }
 
+/// Spotify answers 400 "Invalid limit" when asked for more. Other lists allow 50.
+pub const ARTIST_ALBUMS_MAX: u32 = 10;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -277,6 +280,7 @@ pub trait SpotifyApi: Send + Sync {
     async fn album(&self, id: &str) -> Result<AlbumSummary>;
     async fn album_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>>;
     async fn artist(&self, id: &str) -> Result<ArtistSummary>;
+    /// At most `ARTIST_ALBUMS_MAX` at a time.
     async fn artist_albums(&self, id: &str, offset: u32, limit: u32) -> Result<Page<AlbumSummary>>;
     async fn search(&self, query: &str, offset: u32) -> Result<SearchResults>;
 }

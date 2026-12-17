@@ -1,47 +1,34 @@
 <script lang="ts">
-  // A pomo written the way sheet music writes a time signature: focus minutes
-  // over rest minutes. The side that is playing is lit.
-  import type { PhaseKind } from "../lib/types";
+  // A pomo as a fraction: focus minutes over recharge minutes.
+  import type { Pomo } from "../lib/types";
 
-  let {
-    focus,
-    rest,
-    active = null,
-    size = 28,
-  }: { focus: number; rest: number; active?: PhaseKind | null; size?: number } = $props();
+  let { pomo, size = 28, inline = false }: { pomo: Pick<Pomo, "focus" | "recharge">; size?: number; inline?: boolean } = $props();
+  const focus = $derived(Math.round(pomo.focus.secs / 60));
+  const recharge = $derived(Math.round(pomo.recharge.secs / 60));
 </script>
 
-<div class="sig" style:font-size="{size}px" aria-label="{focus} minutes focus, {rest} minutes rest">
-  <span class="f" class:lit={active === "focus"} class:unlit={active === "rest"}>{focus}</span>
-  <span class="r" class:lit={active === "rest"} class:unlit={active === "focus"}>{rest > 0 ? rest : "0"}</span>
-</div>
+<span class="sig figure" class:inline style:font-size="{size}px" role="img" aria-label="{focus} minutes focus, {recharge} minutes recharge">
+  <span>{focus}</span>{#if inline}<i>/</i>{/if}<span class="r">{recharge}</span>
+</span>
 
 <style>
   .sig {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
-    font-family: var(--display);
-    font-weight: 800;
-    font-variant-numeric: lining-nums;
-    line-height: 0.92;
-    letter-spacing: -0.01em;
-    color: var(--text);
+    line-height: 0.95;
+    color: var(--focus);
     flex: none;
   }
+  .inline {
+    flex-direction: row;
+  }
   .r {
-    color: var(--ash);
+    color: var(--recharge);
   }
-  .f.lit {
-    color: var(--focus);
-  }
-  .r.lit {
-    color: var(--rest);
-  }
-  .unlit {
+  i {
+    font-style: normal;
     color: var(--dim);
-  }
-  span {
-    transition: color 0.6s ease;
+    margin: 0 0.08em;
   }
 </style>

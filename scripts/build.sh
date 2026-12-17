@@ -1,5 +1,5 @@
 #!/bin/bash
-# Checks that everything needed to build DialedIn is installed, then builds it.
+# Checks that everything needed to build dialedin is installed, then builds it.
 #
 #   ./scripts/build.sh                  check, npm install, build the app & dmg
 #   ./scripts/build.sh --check          check only, change nothing
@@ -36,7 +36,7 @@ check_macos() {
   if [ "$(uname -s)" = Darwin ]; then
     ok "macOS"
   else
-    bad "DialedIn.app can only be built on macOS"
+    bad "dialedin.app can only be built on macOS"
   fi
 }
 
@@ -126,10 +126,10 @@ fi
 printf '\nInstalling npm packages\n'
 npm install
 
-printf '\nBuilding DialedIn (the first build takes a few minutes)\n'
+printf '\nBuilding dialedin (the first build takes a few minutes)\n'
 npm run tauri build -- "$@"
 
-app="${CARGO_TARGET_DIR:-$root/target}/release/bundle/macos/DialedIn.app"
+app="${CARGO_TARGET_DIR:-$root/target}/release/bundle/macos/dialedin.app"
 printf '\nBuild finished.\n'
 if [ -d "$app" ]; then
   printf 'Open it with:\n  open "%s"\n' "$app"

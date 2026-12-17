@@ -1,4 +1,4 @@
-//! A tiny HTTP bridge around the DialedIn core.
+//! A tiny HTTP bridge around the dialedin core.
 //!
 //! The desktop app talks to the core through Tauri IPC. This binary exposes the
 //! same two things over HTTP instead (`POST /rpc` and a server-sent event
@@ -85,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         router = router.fallback_service(tower_http::services::ServeDir::new(dir));
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    tracing::info!("DialedIn dev server on http://127.0.0.1:{port}");
+    tracing::info!("dialedin dev server on http://127.0.0.1:{port}");
     axum::serve(listener, router.with_state(app)).await?;
     Ok(())
 }

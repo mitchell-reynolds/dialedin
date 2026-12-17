@@ -32,13 +32,6 @@ export function span(secs: number): string {
   return rest === 0 ? `${h} h` : `${h} h ${rest} min`;
 }
 
-/** "45/15" for a pomo. */
-export function ratio(focusSecs: number, restSecs: number): string {
-  const f = Math.round(focusSecs / 60);
-  const r = Math.round(restSecs / 60);
-  return r > 0 ? `${f}/${r}` : `${f}`;
-}
-
 /** Parse "17:00" as the next time the wall clock shows it, relative to `now`. */
 export function nextClockTime(hhmm: string, now: number): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());

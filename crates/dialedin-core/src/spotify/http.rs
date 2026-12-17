@@ -691,7 +691,7 @@ impl SpotifyApi for HttpSpotify {
                 &format!("/artists/{id}/albums"),
                 &q(&[
                     ("include_groups", "album,single".into()),
-                    ("limit", limit.clamp(1, 50).to_string()),
+                    ("limit", limit.clamp(1, ARTIST_ALBUMS_MAX).to_string()),
                     ("offset", offset.to_string()),
                 ]),
             )

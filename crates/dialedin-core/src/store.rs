@@ -1,26 +1,14 @@
-//! What dialedin remembers between launches: saved pomos, the schedule being
-//! built, settings, the Spotify Client ID. Plain JSON in the app data folder.
+//! What dialedin remembers between launches: saved pomos and days, the day being
+//! set up, settings, the Spotify Client ID. Plain JSON in the app data folder.
 //! Tokens live in a separate file readable only by the user.
 
-use crate::model::{Pomo, Settings};
+use crate::model::{Day, Pomo, Preset, Settings};
 use crate::spotify::auth::{DEFAULT_PORT, Tokens};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct DraftEntry {
-    #[serde(alias = "split_id")]
-    pub pomo_id: String,
-    pub repeat: u32,
-}
-
-/// The schedule as the person left it in the builder.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct ScheduleDraft {
-    pub entries: Vec<DraftEntry>,
-}
+const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -28,24 +16,41 @@ pub struct AppData {
     pub version: u32,
     pub client_id: Option<String>,
     pub redirect_port: u16,
-    /// The aliases are the names these had before 1.0.
+    /// The aliases, here and in `model`, are the names used before 1.0.
     #[serde(alias = "splits")]
     pub pomos: Vec<Pomo>,
-    #[serde(alias = "stack")]
-    pub schedule: ScheduleDraft,
+    pub days: Vec<Day>,
+    /// The day on the setup page, as the person left it.
+    #[serde(alias = "schedule", alias = "stack")]
+    pub day: Day,
     pub settings: Settings,
 }
 
 impl Default for AppData {
     fn default() -> Self {
         AppData {
-            version: 1,
+            version: VERSION,
             client_id: None,
             redirect_port: DEFAULT_PORT,
             pomos: Vec::new(),
-            schedule: ScheduleDraft::default(),
+            days: Vec::new(),
+            day: Day::default(),
             settings: Settings::default(),
         }
+    }
+}
+
+impl AppData {
+    /// Deep Work was 75/33 in version 1. Change it once, and only if it was never edited.
+    fn upgraded(mut self) -> Self {
+        if self.version < 2 {
+            let is_old = |p: &&mut Preset| (p.name.as_str(), p.focus_min, p.recharge_min) == ("Deep work", 75, 33);
+            if let Some(old) = self.settings.presets.iter_mut().find(is_old) {
+                *old = Settings::default().presets.remove(2);
+            }
+        }
+        self.version = VERSION;
+        self
     }
 }
 
@@ -60,8 +65,9 @@ impl Store {
         let dir = dir.into();
         let data = std::fs::read_to_string(dir.join("dialedin.json"))
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+            .and_then(|s| serde_json::from_str::<AppData>(&s).ok())
+            .unwrap_or_default()
+            .upgraded();
         Store { dir, data }
     }
 
@@ -136,9 +142,10 @@ mod tests {
             name: "Metal 45/15".into(),
             description: String::new(),
             focus: Side { secs: 2700, source: None, order: PlayOrder::Shuffle },
-            rest: Side { secs: 900, source: None, order: PlayOrder::InOrder },
+            recharge: Side { secs: 900, source: None, order: PlayOrder::InOrder },
         });
-        s.data.schedule.entries.push(DraftEntry { pomo_id: "s1".into(), repeat: 3 });
+        s.data.day.pomos = vec!["s1".into(); 3];
+        s.data.days.push(Day { id: "d1".into(), name: "Monday".into(), pomos: vec!["s1".into()] });
         s.save().unwrap();
         assert_eq!(Store::load(&dir).data, s.data);
 
@@ -152,24 +159,62 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn reads_files_from_before_the_rename() {
+    /// Reads `old`, and checks that what is written back still loads the same.
+    fn upgrade(old: &str) -> AppData {
         let dir = tmp();
-        let old = r#"{"version":1,"client_id":"x","redirect_port":8888,
-            "splits":[{"id":"split_1","name":"Metal","focus":{"secs":2700,"source":null,"order":"shuffle"},
-                       "rest":{"secs":900,"source":null,"order":"in_order"}}],
-            "stack":{"entries":[{"split_id":"split_1","repeat":3}],"finish_at":"17:00"},
-            "settings":{"wind_down_secs":60}}"#;
         std::fs::write(dir.join("dialedin.json"), old).unwrap();
         let s = Store::load(&dir);
-        assert_eq!(s.data.pomos[0].name, "Metal");
-        assert_eq!(s.data.schedule.entries, vec![DraftEntry { pomo_id: "split_1".into(), repeat: 3 }]);
-        assert_eq!(s.data.settings.wind_down_secs, 60);
-        assert_eq!(s.data.settings.presets.len(), 3);
-        // And what it writes back still loads.
         s.save().unwrap();
         assert_eq!(Store::load(&dir).data, s.data);
         std::fs::remove_dir_all(&dir).unwrap();
+        s.data
+    }
+
+    #[test]
+    fn reads_files_with_splits_and_a_stack() {
+        let data = upgrade(
+            r#"{"version":1,"client_id":"x","redirect_port":8888,
+            "splits":[{"id":"split_1","name":"Metal","focus":{"secs":2700,"source":null,"order":"shuffle"},
+                       "rest":{"secs":900,"source":null,"order":"in_order"}}],
+            "stack":{"entries":[{"split_id":"split_1","repeat":3}],"finish_at":"17:00"},
+            "settings":{"wind_down_secs":60}}"#,
+        );
+        assert_eq!((data.pomos[0].name.as_str(), data.pomos[0].recharge.secs), ("Metal", 900));
+        assert_eq!(data.day.pomos, ["split_1"; 3]);
+        assert_eq!(data.settings.wind_down_secs, 60);
+        assert_eq!(data.settings.presets, Settings::default().presets);
+    }
+
+    #[test]
+    fn reads_files_with_a_schedule_and_rest() {
+        let old = |deep: &str| {
+            format!(
+                r#"{{"version":1,"client_id":"x","redirect_port":8888,
+                "pomos":[{{"id":"a","name":"A","description":"d","focus":{{"secs":1500,"source":null,"order":"shuffle"}},
+                           "rest":{{"secs":300,"source":null,"order":"in_order"}}}}],
+                "schedule":{{"entries":[{{"pomo_id":"a","repeat":2}},{{"pomo_id":"b","repeat":1}},{{"pomo_id":"a","repeat":1}}]}},
+                "settings":{{"presets":[{{"name":"Manager mode","focus_min":25,"rest_min":5}},{deep}],
+                             "wind_down_secs":90,"bell":false,"lead_ms":700,"cut_fade_secs":5,
+                             "launch_spotify":true,"pause_at_end":true,"tutorial_seen":true}}}}"#
+            )
+        };
+        let data = upgrade(&old(r#"{"name":"Deep work","focus_min":75,"rest_min":33}"#));
+        assert_eq!((data.pomos[0].description.as_str(), data.pomos[0].recharge.secs), ("d", 300));
+        assert_eq!(data.day.pomos, ["a", "a", "b", "a"]);
+        assert!(!data.settings.bell && data.settings.tutorial_seen);
+        let preset = |d: &AppData, i: usize| {
+            let p = &d.settings.presets[i];
+            (p.name.clone(), p.focus_min, p.recharge_min)
+        };
+        assert_eq!(preset(&data, 0), ("Manager mode".into(), 25, 5));
+        assert_eq!(preset(&data, 1), ("Deep Work".into(), 90, 25), "the old default moves to the new one");
+
+        // A preset the person changed stays, and so does one set back to 75/33 later.
+        let data = upgrade(&old(r#"{"name":"Deep work","focus_min":80,"rest_min":20}"#));
+        assert_eq!(preset(&data, 1), ("Deep work".into(), 80, 20));
+        let again =
+            old(r#"{"name":"Deep work","focus_min":75,"rest_min":33}"#).replace(r#""version":1"#, r#""version":2"#);
+        assert_eq!(preset(&upgrade(&again), 1), ("Deep work".into(), 75, 33));
     }
 
     #[test]

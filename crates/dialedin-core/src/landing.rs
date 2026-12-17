@@ -1,6 +1,6 @@
 //! How a block ends.
 //!
-//! DialedIn never chops a song at an arbitrary second just because a timer fired.
+//! dialedin never chops a song at an arbitrary second just because a timer fired.
 //! Each block has a target end `T` and a tolerance window around it:
 //!
 //! ```text
@@ -217,7 +217,7 @@ mod tests {
         let w = tol.window(25 * MIN);
         assert_eq!(w.early_ms, 75_000);
         assert!(2 * MIN > w.early_ms);
-        // 5 min rest: late tolerance has a 45 s floor.
+        // 5 min recharge: late tolerance has a 45 s floor.
         let w = tol.window(5 * MIN);
         assert_eq!(w, Window { early_ms: 15_000, late_ms: 45_000 });
         // 90 min: caps apply.

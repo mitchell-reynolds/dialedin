@@ -28,7 +28,7 @@ impl TrayState {
     }
 }
 
-/// Whole minutes left, like "24m". Nothing when no schedule runs.
+/// Whole minutes left, like "24m". Nothing when no day runs.
 pub fn title(snap: &Snapshot, since: Duration) -> Option<String> {
     Some(format!("{}m", snap.secs_left(since)?.max(0) / 60))
 }

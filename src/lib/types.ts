@@ -3,7 +3,7 @@
 
 export type SourceKind = "playlist" | "album" | "artist" | "liked";
 export type PlayOrder = "shuffle" | "in_order";
-export type PhaseKind = "focus" | "rest";
+export type PhaseKind = "focus" | "recharge";
 export type RepeatMode = "off" | "context" | "track";
 
 export interface Source {
@@ -26,32 +26,26 @@ export interface Pomo {
   name: string;
   description: string;
   focus: Side;
-  rest: Side;
+  recharge: Side;
 }
 
-export interface ScheduleEntry {
-  pomo: Pomo;
-  repeat: number;
+/** Pomos by id, so an edited pomo changes every day it is in. */
+export interface Day {
+  /** Empty until the day is saved. */
+  id: string;
+  name: string;
+  pomos: string[];
 }
 
-export interface SchedulePlan {
-  entries: ScheduleEntry[];
+export interface DayPlan {
+  pomos: Pomo[];
   finish_at_ms?: number | null;
-}
-
-export interface DraftEntry {
-  pomo_id: string;
-  repeat: number;
-}
-
-export interface ScheduleDraft {
-  entries: DraftEntry[];
 }
 
 export interface Preset {
   name: string;
   focus_min: number;
-  rest_min: number;
+  recharge_min: number;
 }
 
 export interface Settings {
@@ -107,8 +101,8 @@ export type LandingMode = "open" | "track_end" | "after_next" | "landing" | "cut
 
 export interface PhaseView {
   index: number;
+  /** Which pomo of the day this is. It stays the same when pomos move. */
   entry: number;
-  round: number;
   pomo_id: string;
   pomo_name: string;
   kind: PhaseKind;

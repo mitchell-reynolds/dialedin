@@ -1,7 +1,7 @@
 /*
   dialedin's look, in one place.
 
-  Two zones share the window. The app's own chrome (schedule, pomos) uses
+  Two zones share the window. The app's own chrome (days, pomos) uses
   warm near-blacks with bone text. The Spotify zone (browsing, player) sits on Spotify's own canvas color so it reads as their territory.
   Selection is always the same: a gray fill with a thin bone outline.
 
@@ -23,7 +23,7 @@
   --dim: #6d6b65;
   /* The two sides of a pomo */
   --focus: #faf9f5;
-  --rest: #86b3ea;
+  --recharge: #86b3ea;
   --danger: #e0786c;
   /* Spotify zone */
   --sp-base: #121212;
@@ -218,6 +218,14 @@ a {
 
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+/* Every length and countdown, at any size, in the timer's numerals */
+.figure {
+  font-family: var(--display);
+  font-weight: 500;
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 .truncate {

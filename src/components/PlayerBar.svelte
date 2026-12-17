@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, call, go, playback, progressMs, secsLeft, session, togglePlay } from "../lib/store.svelte";
+  import { app, call, go, learnName, live, playback, playingFrom, progressMs, secsLeft, togglePlay } from "../lib/store.svelte";
   import { countdown, dur } from "../lib/time";
   import Cover from "./Cover.svelte";
   import DeviceMenu from "./DeviceMenu.svelte";
@@ -8,9 +8,14 @@
   const pb = $derived(playback());
   const item = $derived(pb?.item ?? null);
   const pos = $derived(progressMs());
-  const s = $derived(session());
-  const phase = $derived(s && s.status !== "done" ? s.phases[s.current] : null);
+  const s = $derived(live());
+  const phase = $derived(s ? s.phases[s.current] : null);
   const volume = $derived(pb?.device.volume_percent ?? null);
+
+  $effect(() => {
+    const uri = pb?.context_uri;
+    if (uri && uri !== phase?.source.uri) void learnName(uri);
+  });
 
   function seek(e: MouseEvent) {
     if (!item) return;
@@ -36,14 +41,13 @@
 <footer>
   <div class="now">
     {#if item}
-      <Cover src={item.image_url} name={item.album?.name ?? item.name} size={48} />
+      <Cover src={item.image_url} name={item.album?.name ?? item.name} size={56} />
       <div class="meta">
         <div class="title truncate">{item.name}</div>
-        <div class="artists truncate">
-          {#each item.artists as a, i}
-            {#if i > 0}, {/if}<button class="link" onclick={() => a.id && go({ name: "artist", id: a.id })}>{a.name}</button>
-          {/each}
-        </div>
+        <div class="sub truncate">{item.artists.map((a) => a.name).join(", ")}</div>
+        {#if playingFrom()}
+          <div class="sub from"><Icon name="spotify" size={14} /><span class="truncate">{playingFrom()}</span></div>
+        {/if}
       </div>
     {:else}
       <div class="idle muted">{pb ? "Nothing playing" : "No device"}</div>
@@ -75,10 +79,7 @@
 
   <div class="side">
     {#if phase && app.route.name !== "home"}
-      <button class="chip {phase.kind}" onclick={() => go({ name: "home" })} title="Back to the schedule">
-        <span>{phase.kind === "focus" ? "Focus" : "Rest"}</span>
-        <b class="num">{countdown(secsLeft())}</b>
-      </button>
+      <button class="chip figure {phase.kind}" onclick={() => go({ name: "home" })} title="Back to your day">{countdown(secsLeft())}</button>
     {/if}
     <DeviceMenu />
     {#if volume != null && pb?.device.supports_volume}
@@ -96,7 +97,7 @@
     background: var(--sp-elev);
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) minmax(280px, 520px) minmax(180px, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr) minmax(0, 1fr);
     align-items: center;
     gap: 16px;
     padding: 0 16px;
@@ -115,19 +116,24 @@
     font-weight: 500;
     color: #fff;
   }
-  .artists {
+  .sub {
     color: var(--sp-sub);
     font-size: 12px;
   }
-  .link:hover {
-    color: #fff;
-    text-decoration: underline;
+  .from {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 1px;
   }
   .center {
     display: flex;
     flex-direction: column;
     gap: 4px;
     align-items: center;
+    justify-self: center;
+    width: 100%;
+    max-width: 520px;
   }
   .transport {
     display: flex;
@@ -188,24 +194,17 @@
     gap: 8px;
   }
   .chip {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
     height: 30px;
     padding: 0 12px;
     border-radius: 8px;
     background: var(--select);
     outline: 1px solid rgba(250, 249, 245, 0.35);
     outline-offset: -1px;
-    color: var(--ash);
-    font-size: 12px;
-  }
-  .chip b {
-    font: 700 15px/30px var(--display);
+    font-size: 18px;
     color: var(--focus);
   }
-  .chip.rest b {
-    color: var(--rest);
+  .chip.recharge {
+    color: var(--recharge);
   }
   .vol {
     display: flex;
@@ -217,5 +216,10 @@
     width: 92px;
     height: 4px;
     accent-color: #fff;
+  }
+  @media (max-width: 900px) {
+    .vol {
+      display: none;
+    }
   }
 </style>

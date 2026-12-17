@@ -1,55 +1,63 @@
 <script lang="ts">
-  import { closeHelp, landingWindow } from "../lib/store.svelte";
-  import { dur } from "../lib/time";
-  import Signature from "./Signature.svelte";
-
-  const w45 = landingWindow(45 * 60);
-  const points = [
-    {
-      title: "A pomo is a Focus Block and a Rest Block",
-      text: "Each has its own music. When the sound changes, the block changed. Pick something clearly different for rest. With 0 minutes of rest, Focus Blocks run back to back.",
-    },
-    {
-      title: "A schedule is the pomos you line up",
-      text: "Click a pomo to add it, also while the schedule runs. If you set a finish time, the blocks stretch or shrink to meet it. At the end the music fades in three steps and one soft bell rings.",
-    },
-    {
-      title: "Times are approximate, on purpose",
-      text: `dialedin lets a song finish instead of cutting it off. A 45 minute block ends between ${dur(w45[0] * 1000)} and ${dur(w45[1] * 1000)}, usually a little over. With shuffle on, it may choose the last song so the block ends on time. In order is never reordered: it picks up where it stopped, and a long last song fades out.`,
-    },
-    {
-      title: "The timer does not stop",
-      text: "Pausing the music does not pause the timer. The next block starts its own music when its time comes.",
-    },
-    {
-      title: "Focus music is locked",
-      text: "During a Focus Block you can skip and queue songs, but not switch to other music. Click a later block in the timeline to change what it plays.",
-    },
-    {
-      title: "Presets are starting points",
-      text: "Manager mode is for days cut up by meetings, Maker mode for longer work, Deep work for the longest stretches. Right-click a preset to change it.",
-    },
-    {
-      title: "Spotify plays the music",
-      text: "Keep the Spotify app open on this Mac (hidden is fine) or use any other Spotify device. Premium is required.",
-    },
-  ];
+  import { call, closeHelp } from "../lib/store.svelte";
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && closeHelp()} />
 
+{#snippet link(text: string, url: string)}<a
+    href={url}
+    onclick={(e) => {
+      e.preventDefault();
+      void call("app.open", { url });
+    }}>{text}</a
+  >{/snippet}
+
 <div class="scrim" role="presentation" onclick={closeHelp}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-label="How dialedin works">
-  <div class="head">
-    <Signature focus={45} rest={15} active="focus" size={40} />
-    <h1>How dialedin works</h1>
-  </div>
-  <dl>
-    {#each points as p}
-      <dt>{p.title}</dt>
-      <dd>{p.text}</dd>
-    {/each}
-  </dl>
+<div class="sheet" role="dialog" aria-modal="true" aria-label="How dialedin Works">
+  <h1>How dialedin Works</h1>
+  <p>
+    dialedin: a minimalist {@render link("pomodoro timer", "https://en.wikipedia.org/wiki/Pomodoro_Technique")} playing your favorite
+    focus music & recharging sounds, inspired by {@render link(
+      "deep work principles",
+      "https://en.wikipedia.org/wiki/Cal_Newport#Attention_management",
+    )}
+  </p>
+
+  <h2>Pomo = Focus Block + Recharge Block</h2>
+  <p>When each Block has its own distinct sound, you know what to do when the music changes</p>
+
+  <h2>Day = Pomo⁺</h2>
+  <p>
+    Pomodoros should work around your Day so you can be optimally productive. Your Day is a set number of Pomos that will end
+    either when: you complete all your Pomos; or, you specify your ending time
+  </p>
+  <p>At the very end of your Day, the music will gradually fade and an optional bell will ring</p>
+
+  <h2>Timer & Sound</h2>
+  <p>The Timer keeps going even if you pause your music. You’ll also see a Timer of your current active Block in your menu bar</p>
+  <p>
+    During your current active Focus Block, you may only ⏮️⏯️⏭️ but the current Sound is locked-in in dialedin. During Recharge
+    Blocks, you may make adjustments to current or upcoming Sounds
+  </p>
+  <p>
+    Within each Block, dialedin may reorder the queue so the current Block ends <em>roughly</em> on time. Keep in mind the next
+    Block starts playing when its time comes. This is intentional to be a gentle reminder to Recharge or to Focus
+  </p>
+
+  <h2>Pomo Presets & Philosophy of Time</h2>
+  <p>Right-click to change a preset but we recommend sticking with our three</p>
+  <p>
+    The {@render link("Maker Schedule, Manager Schedule", "https://www.paulgraham.com/makersschedule.html")} is for faster cycle
+    times frequently present in startup or professional environments. Deep Work is our research-backed suggestion for your most
+    demanding tasks
+  </p>
+
+  <h2>Spotify</h2>
+  <p>
+    dialedin requires Spotify Premium and a one-time Spotify for Developers setup. You must keep Spotify open/hidden on the same
+    device as dialedin. You may cast to any speaker available in your Spotify network (eg headphones, external speaker groups etc)
+  </p>
+
   <button class="btn primary big" onclick={closeHelp}>Got it</button>
 </div>
 
@@ -66,7 +74,7 @@
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    width: min(620px, calc(100vw - 48px));
+    width: min(640px, calc(100vw - 48px));
     max-height: calc(100vh - 48px);
     overflow-y: auto;
     padding: 34px 38px 30px;
@@ -75,28 +83,26 @@
     border: 1px solid var(--line-strong);
     box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
   }
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-  }
   h1 {
     font: 500 24px/1.2 var(--ui);
     color: var(--bone);
+    margin-bottom: 12px;
   }
-  dl {
-    margin: 24px 0 26px;
-  }
-  dt {
+  h2 {
     color: var(--bone);
-    font-weight: 600;
-    font-size: 14px;
-    margin-top: 16px;
+    font: 600 15px/1.3 var(--ui);
+    margin-top: 20px;
   }
-  dd {
-    margin: 3px 0 0;
+  p {
+    margin-top: 5px;
     color: var(--ash);
     line-height: 1.55;
     font-size: 14px;
+  }
+  a {
+    color: var(--recharge);
+  }
+  .btn {
+    margin-top: 26px;
   }
 </style>

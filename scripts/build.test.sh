@@ -90,6 +90,6 @@ setup; rm "$bin/node" "$bin/cargo" "$bin/rustc"; run
 expect "reports every problem at once" 1 "2 problem(s)"
 
 setup; fake "$bin" npm '[ "$1" = --version ] || [ "$1" = install ] || exit 7'; run
-expect "a failed build fails the script" 7 "Building DialedIn"
+expect "a failed build fails the script" 7 "Building dialedin"
 
 exit $failed

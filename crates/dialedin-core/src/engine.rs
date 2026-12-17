@@ -10,9 +10,9 @@
 //! decides where each block ends (see `landing`) and switches context there.
 
 use crate::clock::Clock;
+use crate::day::{self, PhaseSpec};
 use crate::landing::{self, Cand, LandingInput, LandingPlan, Tolerance, Window};
 use crate::model::*;
-use crate::schedule::{self, PhaseSpec};
 use crate::spotify::*;
 use crate::util::Rng;
 use serde::Serialize;
@@ -59,9 +59,16 @@ pub enum Command {
     Repeat(RepeatMode),
     Transfer(String),
     QueueAdd(String),
-    Start(SchedulePlan),
-    /// Add more pomos to the end of the running schedule.
-    Append(Vec<ScheduleEntry>),
+    Start(DayPlan),
+    /// Add more pomos to the end of the running day.
+    Append(Vec<Pomo>),
+    /// Move a pomo that has not started to position `to` among those that have not.
+    MovePomo {
+        entry: usize,
+        to: usize,
+    },
+    /// Drop a pomo that has not started. The day ends that much sooner.
+    RemovePomo(usize),
     Stop,
     SkipPhase,
     Extend(i64),
@@ -89,7 +96,7 @@ pub enum EngineError {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineEvent {
-    /// The schedule is over: ring the bell.
+    /// The day is over: ring the bell.
     Bell,
     PhaseChanged {
         kind: PhaseKind,
@@ -139,7 +146,6 @@ pub struct LandingView {
 pub struct PhaseView {
     pub index: usize,
     pub entry: usize,
-    pub round: u32,
     pub pomo_id: String,
     pub pomo_name: String,
     pub kind: PhaseKind,
@@ -239,7 +245,7 @@ impl EngineHandle {
 }
 
 /// A fade to the moment the music stops, for every case: the end of the
-/// schedule and a song that has to be cut.
+/// day and a song that has to be cut.
 #[derive(Clone, Debug)]
 struct Fade {
     /// Volume before the fade, restored afterwards.
@@ -298,6 +304,13 @@ struct Session {
     deadline_ms: Option<i64>,
     /// When to verify that shuffle and repeat took effect for this block.
     modes_check_at_ms: Option<i64>,
+}
+
+impl Session {
+    /// Whether the music is locked in: a Focus Block is running.
+    fn locked(&self) -> bool {
+        self.status != SessionStatus::Done && self.phases[self.idx].spec.kind == PhaseKind::Focus
+    }
 }
 
 pub struct Engine {
@@ -664,34 +677,33 @@ impl Engine {
                 self.soon(900);
             }
             Command::QueueAdd(uri) => {
+                self.music_unlocked()?;
                 self.api.add_to_queue(&uri).await?;
                 self.queue_stale = true;
                 self.soon(400);
             }
             Command::Start(plan) => self.start(plan).await?,
-            Command::Append(entries) => {
+            Command::Append(pomos) => {
                 let Some(s) = &self.session else {
-                    return Err(EngineError::Invalid("No schedule is running.".into()));
+                    return Err(EngineError::Invalid("No day is running.".into()));
                 };
                 // With a fixed finish time, nothing fits once the final fade is on.
                 let now = self.clock.now_ms();
                 if s.status == SessionStatus::Done
                     || (s.anchor_ms.is_some() && self.ending(s).is_some_and(|(from, _)| now >= from))
                 {
-                    return Err(EngineError::Invalid(
-                        "This schedule is already ending. Start a new one instead.".into(),
-                    ));
+                    return Err(EngineError::Invalid("This day is already ending. Start a new one instead.".into()));
                 }
-                let plan = SchedulePlan { entries, finish_at_ms: None };
-                validate_plan(&plan).map_err(EngineError::Invalid)?;
+                validate(&pomos).map_err(EngineError::Invalid)?;
                 let Some(s) = &mut self.session else { return Err(EngineError::Gone) };
                 let first_entry = s.phases.iter().map(|p| p.spec.entry).max().unwrap_or(0) + 1;
-                for mut spec in schedule::expand(&plan) {
-                    spec.index = s.phases.len();
+                for mut spec in day::expand(&pomos) {
                     spec.entry += first_entry;
                     s.phases.push(PhaseRt { spec, start_ms: None, end_ms: None });
                 }
             }
+            Command::MovePomo { entry, to } => self.rearrange(entry, Some(to))?,
+            Command::RemovePomo(entry) => self.rearrange(entry, None)?,
             Command::Stop => {
                 if let Some(mut s) = self.session.take() {
                     self.end_fade(&mut s).await;
@@ -699,7 +711,7 @@ impl Engine {
             }
             Command::SkipPhase => {
                 let Some(mut s) = self.session.take() else {
-                    return Err(EngineError::Invalid("No schedule is running.".into()));
+                    return Err(EngineError::Invalid("No day is running.".into()));
                 };
                 if s.status != SessionStatus::Done {
                     if s.idx + 1 >= s.phases.len() {
@@ -712,10 +724,10 @@ impl Engine {
             }
             Command::Extend(ms) => {
                 let Some(s) = &mut self.session else {
-                    return Err(EngineError::Invalid("No schedule is running.".into()));
+                    return Err(EngineError::Invalid("No day is running.".into()));
                 };
                 if s.anchor_ms.is_some() {
-                    return Err(EngineError::Invalid("This schedule has a fixed finish time.".into()));
+                    return Err(EngineError::Invalid("This day has a set ending time.".into()));
                 }
                 s.target_ms += ms;
                 s.switch_at_ms = None;
@@ -731,10 +743,37 @@ impl Engine {
         Ok(())
     }
 
-    fn focus_lock(&self) -> Option<String> {
-        let s = self.session.as_ref()?;
-        let p = &s.phases.get(s.idx)?.spec;
-        (s.status != SessionStatus::Done && p.kind == PhaseKind::Focus).then(|| p.source.name.clone())
+    /// During a Focus Block nothing about the music can change, for any block.
+    fn music_unlocked(&self) -> Result<(), EngineError> {
+        match &self.session {
+            Some(s) if s.locked() => Err(EngineError::Locked("Music is locked in until this Focus Block ends.".into())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Move (`to`) or drop (`None`) a pomo that has not started.
+    fn rearrange(&mut self, entry: usize, to: Option<usize>) -> Result<(), EngineError> {
+        let length = |p: &PhaseView| if p.entry == entry { p.end_ms - p.start_ms } else { 0 };
+        let freed: i64 = self.session.as_ref().map_or(0, |s| self.session_view(s).phases.iter().map(length).sum());
+        let Some(s) = self.session.as_mut().filter(|s| s.status != SessionStatus::Done) else {
+            return Err(EngineError::Invalid("No day is running.".into()));
+        };
+        let running = s.phases[s.idx].spec.entry;
+        let is_later = |p: &PhaseRt| p.start_ms.is_none() && p.spec.entry != running;
+        let first = s.phases.iter().position(is_later).unwrap_or(s.phases.len());
+        let (pomo, mut later): (Vec<_>, Vec<_>) =
+            s.phases.split_off(first).into_iter().partition(|p| p.spec.entry == entry);
+        let found = !pomo.is_empty();
+        if let Some(to) = to {
+            let is_start = |i: &usize| *i == 0 || later[*i].spec.entry != later[*i - 1].spec.entry;
+            let at = (0..later.len()).filter(is_start).nth(to).unwrap_or(later.len());
+            later.splice(at..at, pomo);
+        } else if let Some(anchor) = &mut s.anchor_ms {
+            // Otherwise the pomos that are left would stretch to fill the gap.
+            *anchor -= if found { freed } else { 0 };
+        }
+        s.phases.extend(later);
+        if found { Ok(()) } else { Err(EngineError::Invalid("That pomo has already started.".into())) }
     }
 
     async fn play_source(
@@ -743,11 +782,7 @@ impl Engine {
         order: Option<PlayOrder>,
         track_uri: Option<String>,
     ) -> Result<(), EngineError> {
-        if let Some(name) = self.focus_lock() {
-            return Err(EngineError::Locked(format!(
-                "Focus is locked to \"{name}\". You can skip songs or queue from it until the block ends."
-            )));
-        }
+        self.music_unlocked()?;
         let shuffle = match order {
             Some(o) => o == PlayOrder::Shuffle,
             None => self.playback.as_ref().map(|p| p.shuffle).unwrap_or(false),
@@ -780,8 +815,8 @@ impl Engine {
         if order.is_some() {
             let _ = self.api.set_shuffle(shuffle).await;
         }
-        // During a rest block, playing something else just changes what the
-        // rest of this block sounds like.
+        // During a Recharge Block, playing something else just changes what this
+        // block sounds like.
         if let Some(s) = &mut self.session
             && s.status != SessionStatus::Done
         {
@@ -882,8 +917,8 @@ impl Engine {
     // Session lifecycle
     // ------------------------------------------------------------------
 
-    async fn start(&mut self, plan: SchedulePlan) -> Result<(), EngineError> {
-        validate_plan(&plan).map_err(EngineError::Invalid)?;
+    async fn start(&mut self, plan: DayPlan) -> Result<(), EngineError> {
+        validate(&plan.pomos).map_err(EngineError::Invalid)?;
         let now = self.clock.now_ms();
         if let Some(a) = plan.finish_at_ms
             && a < now + 120_000
@@ -891,9 +926,9 @@ impl Engine {
             return Err(EngineError::Invalid("Pick a finish time at least 2 minutes from now.".into()));
         }
         let phases: Vec<PhaseRt> =
-            schedule::expand(&plan).into_iter().map(|spec| PhaseRt { spec, start_ms: None, end_ms: None }).collect();
+            day::expand(&plan.pomos).into_iter().map(|spec| PhaseRt { spec, start_ms: None, end_ms: None }).collect();
         if phases.is_empty() {
-            return Err(EngineError::Invalid("This schedule has nothing to play.".into()));
+            return Err(EngineError::Invalid("This day has nothing to play.".into()));
         }
         // Restore the volume if an earlier session was fading.
         if let Some(mut old) = self.session.take() {
@@ -933,7 +968,7 @@ impl Engine {
         let now = self.clock.now_ms();
         let nominal = s.phases[s.idx].spec.nominal_ms;
         let later: i64 = s.phases[s.idx + 1..].iter().map(|p| p.spec.nominal_ms).sum();
-        s.target_ms = schedule::target_end(now, nominal, later, s.anchor_ms);
+        s.target_ms = day::target_end(now, nominal, later, s.anchor_ms);
         s.window = self.tol.window(s.target_ms - now);
         s.phases[s.idx].start_ms = Some(now);
         s.plan = LandingPlan::Continue;
@@ -946,7 +981,7 @@ impl Engine {
             kind: spec.kind,
             pomo_name: spec.pomo_name.clone(),
             source_name: spec.source.name.clone(),
-            index: spec.index,
+            index: s.idx,
         });
         Ok(())
     }
@@ -1096,14 +1131,12 @@ impl Engine {
     }
 
     async fn set_source(&mut self, index: usize, source: Source, order: Option<PlayOrder>) -> Result<(), EngineError> {
-        let lock = self.focus_lock();
+        self.music_unlocked()?;
         let Some(mut s) = self.session.take() else {
-            return Err(EngineError::Invalid("No schedule is running.".into()));
+            return Err(EngineError::Invalid("No day is running.".into()));
         };
         let res = if s.status == SessionStatus::Done || index < s.idx || index >= s.phases.len() {
             Err(EngineError::Invalid("That block is already over.".into()))
-        } else if index == s.idx && lock.is_some() {
-            Err(EngineError::Locked("Focus music is locked while a focus block runs.".into()))
         } else {
             let spec = &mut s.phases[index].spec;
             spec.source = source;
@@ -1164,7 +1197,7 @@ impl Engine {
             }
         }
 
-        // The end of the schedule: fade, then stop.
+        // The end of the day: fade, then stop.
         if let Some((fade_from, end)) = self.ending(s) {
             if now >= end {
                 self.finish(s, true).await;
@@ -1275,7 +1308,7 @@ impl Engine {
         }
     }
 
-    /// When the whole schedule stops, if the running block decides that:
+    /// When the whole day stops, if the running block decides that:
     /// `(start of the fade, end)`.
     fn ending(&self, s: &Session) -> Option<(i64, i64)> {
         let last = s.idx + 1 == s.phases.len();
@@ -1332,7 +1365,7 @@ impl Engine {
             s.plan.at_ms().unwrap_or(s.target_ms).max(s.target_ms - s.window.early_ms)
         };
         let later: Vec<i64> = s.phases[(s.idx + 1).min(s.phases.len())..].iter().map(|p| p.spec.nominal_ms).collect();
-        let projected = schedule::project_later(cur_end, &later, s.anchor_ms);
+        let projected = day::project_later(cur_end, &later, s.anchor_ms);
         let mut phases = Vec::with_capacity(s.phases.len());
         for (i, p) in s.phases.iter().enumerate() {
             let (start_ms, end_ms, state) = if i < s.idx || (done && i == s.idx) {
@@ -1349,7 +1382,6 @@ impl Engine {
             phases.push(PhaseView {
                 index: i,
                 entry: p.spec.entry,
-                round: p.spec.round,
                 pomo_id: p.spec.pomo_id.clone(),
                 pomo_name: p.spec.pomo_name.clone(),
                 kind: p.spec.kind,
@@ -1404,7 +1436,7 @@ impl Engine {
             timer_ends_ms: if last { ends_at_ms } else { s.target_ms },
             window: s.window,
             landing,
-            locked: !done && s.phases[s.idx].spec.kind == PhaseKind::Focus,
+            locked: s.locked(),
             phases,
         }
     }

@@ -22,6 +22,8 @@ struct SimList {
 struct SimAlbum {
     summary: AlbumSummary,
     tracks: Vec<Track>,
+    /// Whether it is in the person's library.
+    saved: bool,
 }
 
 struct State {
@@ -574,7 +576,7 @@ impl SpotifyApi for Sim {
 
     async fn saved_albums(&self, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
         self.with("", |st, _| {
-            let all: Vec<AlbumSummary> = st.albums.iter().map(|a| a.summary.clone()).collect();
+            let all: Vec<AlbumSummary> = st.albums.iter().filter(|a| a.saved).map(|a| a.summary.clone()).collect();
             Ok(page(all, offset, limit))
         })
     }
@@ -602,6 +604,9 @@ impl SpotifyApi for Sim {
 
     async fn artist_albums(&self, id: &str, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
         self.with("", |st, _| {
+            if limit > ARTIST_ALBUMS_MAX {
+                return Err(SpotifyError::Api { status: 400, message: "Invalid limit".into() });
+            }
             let all: Vec<AlbumSummary> = st
                 .albums
                 .iter()
@@ -788,26 +793,37 @@ fn build_library(rng: &mut Rng) -> Library {
         ("Kirtan at First Light", 11, "2025", 7, 320, 600),
         ("Low Tide Tapes", 6, "2026", 14, 100, 190),
     ];
-    let mut albums = Vec::new();
-    for (i, (name, ar, year, count, lo, hi)) in album_specs.iter().enumerate() {
-        let aref = AlbumRef { id: format!("simal{i}"), name: name.to_string() };
-        let tracks: Vec<Track> = (0..*count).map(|_| make_track(rng, &artists[*ar], Some(&aref), *lo, *hi)).collect();
-        albums.push(SimAlbum {
-            summary: AlbumSummary {
-                id: aref.id.clone(),
-                uri: format!("spotify:album:{}", aref.id),
-                name: name.to_string(),
-                artists: vec![ArtistRef { id: artists[*ar].id.clone(), name: artists[*ar].name.clone() }],
-                image_url: None,
-                year: Some(year.to_string()),
-                total: Some(*count as u32),
-            },
-            tracks,
-        });
+    let mut albums: Vec<SimAlbum> = Vec::new();
+    let mut add_album =
+        |rng: &mut Rng, name: &str, ar: &usize, year: &str, count: &usize, lo: &i64, hi: &i64, saved| {
+            let aref = AlbumRef { id: format!("simal{}", albums.len()), name: name.to_string() };
+            let tracks: Vec<Track> =
+                (0..*count).map(|_| make_track(rng, &artists[*ar], Some(&aref), *lo, *hi)).collect();
+            albums.push(SimAlbum {
+                summary: AlbumSummary {
+                    id: aref.id.clone(),
+                    uri: format!("spotify:album:{}", aref.id),
+                    name: name.to_string(),
+                    artists: vec![ArtistRef { id: artists[*ar].id.clone(), name: artists[*ar].name.clone() }],
+                    image_url: None,
+                    year: Some(year.to_string()),
+                    total: Some(*count as u32),
+                },
+                tracks,
+                saved,
+            });
+        };
+    for (name, ar, year, count, lo, hi) in album_specs {
+        add_album(rng, name, ar, year, count, lo, hi, true);
     }
 
     let mut liked: Vec<Track> = playlists.iter().flat_map(|p| p.tracks.iter().step_by(5).cloned()).collect();
     rng.shuffle(&mut liked);
+
+    // More albums by one artist than Spotify lists in one answer.
+    for n in 1..=11 {
+        add_album(rng, &format!("Live at the Foundry, Vol. {n}"), &0, "2026", &6, &240, &480, false);
+    }
 
     Library { playlists, albums, artists, liked, by_uri }
 }
@@ -818,7 +834,10 @@ mod tests {
     use std::time::Duration;
 
     fn sim() -> Sim {
-        Sim::with_playlists(Clock::virtual_at(0, 1.0), &[("focus", true, &[100, 200, 300]), ("rest", false, &[60, 60])])
+        Sim::with_playlists(
+            Clock::virtual_at(0, 1.0),
+            &[("focus", true, &[100, 200, 300]), ("recharge", false, &[60, 60])],
+        )
     }
 
     #[tokio::test(start_paused = true)]
@@ -843,7 +862,7 @@ mod tests {
     async fn repeat_context_wraps_and_queue_view_shows_upcoming() {
         let s = sim();
         s.set_repeat(RepeatMode::Context).await.unwrap();
-        s.play(PlayRequest::context("spotify:playlist:rest")).await.unwrap();
+        s.play(PlayRequest::context("spotify:playlist:recharge")).await.unwrap();
         let q = s.queue().await.unwrap();
         assert_eq!(q.current.unwrap().id, "t4");
         assert_eq!(q.upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t5", "t4", "t5"]);
@@ -855,8 +874,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unreadable_playlists_still_play() {
         let s = sim();
-        assert!(matches!(s.playlist_tracks("rest", 0, 50).await, Err(SpotifyError::Forbidden(_))));
-        s.play(PlayRequest::context("spotify:playlist:rest")).await.unwrap();
+        assert!(matches!(s.playlist_tracks("recharge", 0, 50).await, Err(SpotifyError::Forbidden(_))));
+        s.play(PlayRequest::context("spotify:playlist:recharge")).await.unwrap();
         assert!(s.is_playing());
     }
 

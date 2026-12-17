@@ -1,6 +1,6 @@
 //! End-to-end sessions against the simulated Spotify, on a paused clock.
 //!
-//! These tests run whole schedules in virtual time: hours of "music" finish in
+//! These tests run whole days in virtual time: hours of "music" finish in
 //! milliseconds, and every boundary is checked against the tolerance window.
 
 use dialedin_core::clock::Clock;
@@ -28,13 +28,13 @@ fn src(id: &str, total: usize) -> Source {
     }
 }
 
-fn pomo(name: &str, focus: (&str, usize, u32), rest: (&str, usize, u32), order: PlayOrder) -> Pomo {
+fn pomo(name: &str, focus: (&str, usize, u32), recharge: (&str, usize, u32), order: PlayOrder) -> Pomo {
     Pomo {
         id: name.into(),
         name: name.into(),
         description: String::new(),
         focus: Side { secs: focus.2 * 60, source: Some(src(focus.0, focus.1)), order },
-        rest: Side { secs: rest.2 * 60, source: Some(src(rest.0, rest.1)), order },
+        recharge: Side { secs: recharge.2 * 60, source: Some(src(recharge.0, recharge.1)), order },
     }
 }
 
@@ -91,14 +91,11 @@ fn in_window(len_ms: i64, nominal_ms: i64) -> bool {
 #[tokio::test(start_paused = true)]
 async fn a_pomo_lands_on_song_boundaries_and_rings_the_bell() {
     let focus: Vec<i64> = vec![210; 20];
-    let rest: Vec<i64> = vec![180; 10];
-    let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
+    let recharge: Vec<i64> = vec![180; 10];
+    let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
     let mut events = r.h.subscribe();
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 20, 25), ("rest", 10, 5), PlayOrder::InOrder),
-            repeat: 1,
-        }],
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 20, 25), ("recharge", 10, 5), PlayOrder::InOrder); 1],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -109,14 +106,14 @@ async fn a_pomo_lands_on_song_boundaries_and_rings_the_bell() {
     let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     let len = phase_len(&s, 0);
     assert!((len - (24 * MIN + 30_000 - 700)).abs() <= 1_000, "focus ran {len} ms");
-    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:recharge"));
     assert_eq!(s.core.session.as_ref().unwrap().landing.mode, LandingMode::Final);
 
     // Rest is the last block: it ends exactly on time with a fade and the bell.
-    let rest_start = s.core.session.as_ref().unwrap().phases[1].start_ms;
+    let recharge_start = s.core.session.as_ref().unwrap().phases[1].start_ms;
     let s = r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
-    assert!((phase_len(&s, 1) - 5 * MIN).abs() <= 50, "rest ran {} ms", phase_len(&s, 1));
-    assert!((r.clock.now_ms() - (rest_start + 5 * MIN)).abs() <= 1_500);
+    assert!((phase_len(&s, 1) - 5 * MIN).abs() <= 50, "recharge ran {} ms", phase_len(&s, 1));
+    assert!((r.clock.now_ms() - (recharge_start + 5 * MIN)).abs() <= 1_500);
     assert!(!r.sim.is_playing(), "music pauses at the end");
     assert_eq!(r.sim.volume(), Some(70), "volume is restored after the fade");
 
@@ -140,18 +137,18 @@ async fn a_pomo_lands_on_song_boundaries_and_rings_the_bell() {
 /// which lands the block exactly on 25:00.
 const TRICKY: [i64; 11] = [300, 300, 300, 300, 200, 500, 150, 100, 130, 90, 480];
 
-fn tricky_plan(order: PlayOrder) -> SchedulePlan {
-    let mut sp = pomo("s", ("focus", 11, 25), ("rest", 6, 5), order);
+fn tricky_plan(order: PlayOrder) -> DayPlan {
+    let mut sp = pomo("s", ("focus", 11, 25), ("recharge", 6, 5), order);
     // No track count: the engine then starts at the top of the list, which
     // keeps this scenario predictable.
     sp.focus.source.as_mut().unwrap().total = None;
-    SchedulePlan { entries: vec![ScheduleEntry { pomo: sp, repeat: 1 }], finish_at_ms: None }
+    DayPlan { pomos: vec![sp; 1], finish_at_ms: None }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_landing_track_is_queued_when_the_next_song_would_overshoot() {
-    let rest: Vec<i64> = vec![180; 6];
-    let r = rig(&[("focus", true, &TRICKY), ("rest", true, &rest)]);
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
     r.sim.lock_shuffle();
     r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
 
@@ -175,8 +172,8 @@ async fn a_landing_track_is_queued_when_the_next_song_would_overshoot() {
 
 #[tokio::test(start_paused = true)]
 async fn skipping_the_landing_track_picks_another_one() {
-    let rest: Vec<i64> = vec![180; 6];
-    let r = rig(&[("focus", true, &TRICKY), ("rest", true, &rest)]);
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
     r.sim.lock_shuffle();
     r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
     // The landing track (t8, 1:40) starts at 23:20. Skip it 20 s in.
@@ -189,8 +186,8 @@ async fn skipping_the_landing_track_picks_another_one() {
 
 #[tokio::test(start_paused = true)]
 async fn in_order_playback_is_never_reordered() {
-    let rest: Vec<i64> = vec![180; 6];
-    let r = rig(&[("focus", true, &TRICKY), ("rest", true, &rest)]);
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
     r.h.send(Command::Start(tricky_plan(PlayOrder::InOrder))).await.unwrap();
     let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")), "no landing track in order mode");
@@ -203,13 +200,10 @@ async fn skipping_songs_never_breaks_the_window() {
     // Mixed song lengths, shuffled, with the person skipping at 10 min and
     // twice at 20 min (from outside the app, as media keys would).
     let focus: Vec<i64> = (0..40).map(|i| 150 + (i * 37) % 210).collect();
-    let rest: Vec<i64> = (0..20).map(|i| 170 + (i * 53) % 160).collect();
-    let r = rig(&[("focus", false, &focus), ("rest", false, &rest)]);
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 40, 45), ("rest", 20, 15), PlayOrder::Shuffle),
-            repeat: 2,
-        }],
+    let recharge: Vec<i64> = (0..20).map(|i| 170 + (i * 53) % 160).collect();
+    let r = rig(&[("focus", false, &focus), ("recharge", false, &recharge)]);
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 40, 45), ("recharge", 20, 15), PlayOrder::Shuffle); 2],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -236,13 +230,10 @@ async fn skipping_songs_never_breaks_the_window() {
 async fn a_long_piece_is_faded_out_at_the_target() {
     // 10-minute ambient pieces cannot land inside a 25-minute window.
     let focus: Vec<i64> = vec![600; 6];
-    let rest: Vec<i64> = vec![180; 6];
-    let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 6, 25), ("rest", 6, 5), PlayOrder::InOrder),
-            repeat: 1,
-        }],
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 6, 25), ("recharge", 6, 5), PlayOrder::InOrder); 1],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -251,7 +242,7 @@ async fn a_long_piece_is_faded_out_at_the_target() {
     let s = r.until(6 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert!((phase_len(&s, 0) - 25 * MIN).abs() <= 50, "cut exactly at the target");
     let log = r.sim.log();
-    let play = log.iter().position(|l| l == "play spotify:playlist:rest").expect("switched to rest");
+    let play = log.iter().position(|l| l == "play spotify:playlist:recharge").expect("switched to recharge");
     let before: Vec<u8> =
         log[..play].iter().filter_map(|l| l.strip_prefix("volume ")).filter_map(|v| v.parse().ok()).collect();
     assert_eq!(before, vec![56, 45, 36], "fade before the cut");
@@ -262,15 +253,12 @@ async fn a_long_piece_is_faded_out_at_the_target() {
 #[tokio::test(start_paused = true)]
 async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
     let focus: Vec<i64> = vec![210; 30];
-    let rest: Vec<i64> = vec![180; 30];
-    let r = rig(&[("focus", true, &focus), ("rest", true, &rest)]);
+    let recharge: Vec<i64> = vec![180; 30];
+    let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
     let mut events = r.h.subscribe();
     let anchor = T0 + 60 * MIN;
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
-            repeat: 2,
-        }],
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder); 2],
         finish_at_ms: Some(anchor),
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -300,75 +288,81 @@ async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
     assert_eq!(r.sim.volume(), Some(70));
 }
 
+fn set_source(index: usize, name: &str) -> Command {
+    Command::SetSource { index, source: src(name, 30), order: None }
+}
+
 #[tokio::test(start_paused = true)]
-async fn focus_music_is_locked_but_rest_and_upcoming_blocks_are_not() {
-    let a: Vec<i64> = vec![200; 30];
-    let r = rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a), ("calm", false, &a)]);
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
-            repeat: 2,
-        }],
-        finish_at_ms: None,
-    };
-    r.h.send(Command::Start(plan)).await.unwrap();
+async fn nothing_that_plays_can_change_during_a_focus_block() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 5, 2, None))).await.unwrap();
     r.secs(60).await;
     assert!(r.snap().core.session.as_ref().unwrap().locked);
 
-    // Playing something else during focus is refused.
-    let err =
-        r.h.send(Command::PlaySource { source: src("other", 30), order: None, track_uri: None }).await.unwrap_err();
-    assert!(matches!(err, EngineError::Locked(_)), "{err:?}");
-    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
+    // Not the running block, not a later one, and no songs from elsewhere.
+    let play = Command::PlaySource { source: src("other", 30), order: None, track_uri: None };
+    let queue = Command::QueueAdd("spotify:track:t61".into());
+    for cmd in [play, queue, set_source(0, "other"), set_source(1, "other"), set_source(2, "other")] {
+        let what = format!("{cmd:?}");
+        let res = r.h.send(cmd).await;
+        assert!(matches!(res, Err(EngineError::Locked(_))), "{what} gave {res:?}");
+    }
+    let names: Vec<String> =
+        r.snap().core.session.as_ref().unwrap().phases.iter().map(|p| p.source.name.clone()).collect();
+    assert_eq!(names, ["focus", "recharge", "focus", "recharge"]);
 
-    // Skipping and queueing are fine.
+    // The three player buttons still work.
     let before = r.sim.current_uri();
     r.h.send(Command::Next).await.unwrap();
     assert_ne!(r.sim.current_uri(), before);
-    r.h.send(Command::QueueAdd("spotify:track:t5".into())).await.unwrap();
-
-    // So is the running block itself, but any later block can change.
-    let set = |index, name| Command::SetSource { index, source: src(name, 30), order: None };
-    assert!(matches!(r.h.send(set(0, "other")).await, Err(EngineError::Locked(_))));
-    assert!(matches!(r.h.send(set(9, "other")).await, Err(EngineError::Invalid(_))));
-    r.h.send(set(1, "calm")).await.unwrap();
-    r.h.send(set(2, "other")).await.unwrap();
-    let sess = r.snap().core.session.clone().unwrap();
-    let names: Vec<&str> = sess.phases.iter().map(|p| p.source.name.as_str()).collect();
-    assert_eq!(names, vec!["focus", "calm", "other", "rest"]);
+    r.h.send(Command::Previous).await.unwrap();
+    r.h.send(Command::Pause).await.unwrap();
+    assert!(!r.sim.is_playing());
+    r.h.send(Command::Resume).await.unwrap();
+    assert!(r.sim.is_playing());
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
+}
 
-    // During rest, the rest music can be swapped on the spot.
+#[tokio::test(start_paused = true)]
+async fn any_block_can_change_during_a_recharge_block() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 5, 2, None))).await.unwrap();
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
-    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:calm"));
-    assert!(!r.snap().core.session.as_ref().unwrap().locked);
     let target = r.snap().core.session.as_ref().unwrap().target_ms;
-    r.h.send(set(1, "rest")).await.unwrap();
-    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
-    assert_eq!(r.snap().core.session.as_ref().unwrap().target_ms, target, "the clock keeps running");
+
+    // The running one changes on the spot, and the clock keeps running.
+    r.h.send(set_source(1, "other")).await.unwrap();
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:other"));
+    assert_eq!(r.snap().core.session.as_ref().unwrap().target_ms, target);
+    r.h.send(set_source(2, "other")).await.unwrap();
+    r.h.send(set_source(3, "focus")).await.unwrap();
+    for gone in [0, 9] {
+        assert!(matches!(r.h.send(set_source(gone, "other")).await, Err(EngineError::Invalid(_))));
+    }
+    let names: Vec<String> =
+        r.snap().core.session.as_ref().unwrap().phases.iter().map(|p| p.source.name.clone()).collect();
+    assert_eq!(names, ["focus", "other", "other", "focus"]);
 
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 2)).await;
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:other"));
+    assert!(matches!(r.h.send(set_source(3, "recharge")).await, Err(EngineError::Locked(_))));
 }
 
 #[tokio::test(start_paused = true)]
 async fn outages_at_a_boundary_are_retried() {
     let a: Vec<i64> = vec![210; 30];
-    let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 15), PlayOrder::InOrder),
-            repeat: 2,
-        }],
+    let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 15), PlayOrder::InOrder); 2],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
     // Knock Spotify out right before the first switch (24:30).
     r.until(30 * 60, |_| r.elapsed() >= 24 * MIN + 27_000).await;
     r.sim.fail_next(6);
-    let s = r.until(120, |_| r.sim.context_uri().as_deref() == Some("spotify:playlist:rest")).await;
+    let s = r.until(120, |_| r.sim.context_uri().as_deref() == Some("spotify:playlist:recharge")).await;
     assert_eq!(s.core.session.as_ref().unwrap().current, 1);
-    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:recharge"));
     assert!(s.core.session.as_ref().unwrap().phases[1].start_ms - T0 < 26 * MIN);
     // And the session still completes.
     r.until(4 * 3600, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
@@ -377,14 +371,11 @@ async fn outages_at_a_boundary_are_retried() {
 #[tokio::test(start_paused = true)]
 async fn starting_without_a_device_is_a_clear_error() {
     let a: Vec<i64> = vec![210; 30];
-    let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
+    let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
     r.sim.drop_devices();
     r.secs(6).await;
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
-            repeat: 1,
-        }],
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder); 1],
         finish_at_ms: None,
     };
     let err = r.h.send(Command::Start(plan)).await.unwrap_err();
@@ -395,12 +386,9 @@ async fn starting_without_a_device_is_a_clear_error() {
 #[tokio::test(start_paused = true)]
 async fn repeat_one_and_skip_phase_and_stop() {
     let a: Vec<i64> = vec![210; 30];
-    let r = rig(&[("focus", true, &a), ("rest", true, &a)]);
-    let plan = SchedulePlan {
-        entries: vec![ScheduleEntry {
-            pomo: pomo("s", ("focus", 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
-            repeat: 2,
-        }],
+    let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder); 2],
         finish_at_ms: None,
     };
     r.h.send(Command::Start(plan)).await.unwrap();
@@ -409,7 +397,7 @@ async fn repeat_one_and_skip_phase_and_stop() {
     r.h.send(Command::Repeat(RepeatMode::Track)).await.unwrap();
     let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert!(in_window(phase_len(&s, 0), 25 * MIN));
-    // Skip the rest block by hand.
+    // Skip the recharge block by hand.
     r.h.send(Command::SkipPhase).await.unwrap();
     let s = r.snap();
     assert_eq!(s.core.session.as_ref().unwrap().current, 2);
@@ -421,22 +409,19 @@ async fn repeat_one_and_skip_phase_and_stop() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn pomos_can_be_added_to_a_running_schedule() {
+async fn pomos_can_be_added_to_a_running_day() {
     let a: Vec<i64> = vec![210; 30];
-    let r = rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a)]);
-    let one = |name: &str, focus: &str| ScheduleEntry {
-        pomo: pomo(name, (focus, 30, 25), ("rest", 30, 5), PlayOrder::InOrder),
-        repeat: 1,
-    };
-    r.h.send(Command::Start(SchedulePlan { entries: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
-    // During the last block of the original schedule, add another pomo.
+    let r = rig(&[("focus", true, &a), ("recharge", true, &a), ("other", true, &a)]);
+    let one = |name: &str, focus: &str| pomo(name, (focus, 30, 25), ("recharge", 30, 5), PlayOrder::InOrder);
+    r.h.send(Command::Start(DayPlan { pomos: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
+    // During the last block of the original day, add another pomo.
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert_eq!(r.snap().core.session.as_ref().unwrap().landing.mode, LandingMode::Final);
     r.h.send(Command::Append(vec![one("b", "other")])).await.unwrap();
     r.secs(2).await;
     let sess = r.snap().core.session.clone().unwrap();
     assert_eq!(sess.phases.len(), 4);
-    assert_ne!(sess.landing.mode, LandingMode::Final, "the rest block is no longer the end");
+    assert_ne!(sess.landing.mode, LandingMode::Final, "the recharge block is no longer the end");
     assert_eq!(sess.phases[2].entry, 1);
 
     r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 2)).await;
@@ -470,11 +455,9 @@ async fn liked_songs_and_artists_work_as_music_too() {
         name: "x".into(),
         description: String::new(),
         focus: Side { secs: 25 * 60, source: Some(Source::liked(None)), order: PlayOrder::Shuffle },
-        rest: Side { secs: 5 * 60, source: Some(artist), order: PlayOrder::InOrder },
+        recharge: Side { secs: 5 * 60, source: Some(artist), order: PlayOrder::InOrder },
     };
-    r.h.send(Command::Start(SchedulePlan { entries: vec![ScheduleEntry { pomo: sp, repeat: 1 }], finish_at_ms: None }))
-        .await
-        .unwrap();
+    r.h.send(Command::Start(DayPlan { pomos: vec![sp; 1], finish_at_ms: None })).await.unwrap();
     assert!(r.sim.log().iter().any(|l| l.starts_with("play uris[")), "liked songs play as a list: {:?}", r.sim.log());
     assert!(r.sim.is_playing());
     let s = r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
@@ -483,14 +466,14 @@ async fn liked_songs_and_artists_work_as_music_too() {
     r.until(20 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
 }
 
-fn one_pomo(focus_min: u32, rest_min: u32, repeat: u32, finish_at_ms: Option<i64>) -> SchedulePlan {
-    let pomo = pomo("s", ("focus", 30, focus_min), ("rest", 30, rest_min), PlayOrder::InOrder);
-    SchedulePlan { entries: vec![ScheduleEntry { pomo, repeat }], finish_at_ms }
+fn one_pomo(focus_min: u32, recharge_min: u32, repeat: usize, finish_at_ms: Option<i64>) -> DayPlan {
+    let pomo = pomo("s", ("focus", 30, focus_min), ("recharge", 30, recharge_min), PlayOrder::InOrder);
+    DayPlan { pomos: vec![pomo; repeat], finish_at_ms }
 }
 
 fn two_lists() -> Rig {
     let a: Vec<i64> = vec![210; 30];
-    rig(&[("focus", true, &a), ("rest", true, &a), ("other", true, &a)])
+    rig(&[("focus", true, &a), ("recharge", true, &a), ("other", true, &a)])
 }
 
 #[tokio::test(start_paused = true)]
@@ -509,7 +492,7 @@ async fn five_more_minutes_during_the_final_fade_brings_the_volume_back() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn rest_music_changed_while_paused_is_what_play_starts() {
+async fn recharge_music_changed_while_paused_is_what_play_starts() {
     let r = two_lists();
     r.h.send(Command::Start(one_pomo(25, 10, 2, None))).await.unwrap();
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
@@ -533,7 +516,7 @@ async fn the_timer_keeps_running_while_the_music_is_paused() {
     assert!((phase_len(&r.snap(), 0) - 25 * MIN).abs() <= 1_000);
     r.secs(2).await;
     assert!(r.sim.is_playing());
-    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:rest"));
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:recharge"));
     let s = r.snap();
     let ends = s.core.session.as_ref().unwrap().ends_at_ms;
     assert_eq!(s.secs_left(Duration::from_secs(60)), Some((ends - s.now_ms + 999) / 1000 - 60));
@@ -557,4 +540,96 @@ async fn skipping_a_block_during_a_finish_time_fade_fades_again() {
     assert_eq!(r.sim.volume(), Some(70));
     // Five minutes are left, and a fade takes at most 40% of the last block.
     r.until(4 * 60, |_| r.sim.volume() < Some(70)).await;
+}
+
+/// The pomos of the running day, in order, with their stable numbers.
+fn pomos_of(s: &Snapshot) -> Vec<(String, usize)> {
+    let phases = &s.core.session.as_ref().unwrap().phases;
+    for pair in phases.chunks(2) {
+        assert_eq!((pair[0].kind, pair[1].kind), (PhaseKind::Focus, PhaseKind::Recharge));
+        assert_eq!(pair[0].entry, pair[1].entry, "a pomo stays in one piece");
+    }
+    assert!(phases.iter().enumerate().all(|(i, p)| p.index == i));
+    phases.chunks(2).map(|p| (p[0].pomo_name.clone(), p[0].entry)).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn pomos_that_have_not_started_can_be_moved_and_removed() {
+    let a: Vec<i64> = vec![210; 30];
+    let r = rig(&[("recharge", true, &a), ("a", true, &a), ("b", true, &a), ("c", true, &a), ("d", true, &a)]);
+    let one = |name: &str| pomo(name, (name, 30, 25), ("recharge", 30, 5), PlayOrder::InOrder);
+    let day = DayPlan { pomos: ["a", "b", "c", "d"].map(one).to_vec(), finish_at_ms: None };
+    r.h.send(Command::Start(day)).await.unwrap();
+    r.secs(60).await;
+    let names = || pomos_of(&r.snap()).into_iter().map(|p| p.0).collect::<String>();
+    let entry = |name: &str| pomos_of(&r.snap()).into_iter().find(|p| p.0 == name).unwrap().1;
+    let (a, b, c, d) = (entry("a"), entry("b"), entry("c"), entry("d"));
+    let ends = r.snap().core.session.as_ref().unwrap().ends_at_ms;
+
+    for (pomo, to, expect) in [(d, 0, "adbc"), (d, 9, "abcd"), (b, 1, "acbd"), (b, 1, "acbd")] {
+        r.h.send(Command::MovePomo { entry: pomo, to }).await.unwrap();
+        r.secs(1).await;
+        assert_eq!(names(), expect);
+    }
+    assert_eq!(r.snap().core.session.as_ref().unwrap().ends_at_ms, ends, "moving does not change the end");
+    r.h.send(Command::RemovePomo(c)).await.unwrap();
+    r.secs(1).await;
+    assert_eq!(names(), "abd");
+    assert_eq!(r.snap().core.session.as_ref().unwrap().ends_at_ms, ends - 30 * MIN);
+
+    // The running pomo stays where it is, and so does one that is gone.
+    for pomo in [a, c, 99] {
+        assert!(matches!(r.h.send(Command::RemovePomo(pomo)).await, Err(EngineError::Invalid(_))));
+        assert!(matches!(r.h.send(Command::MovePomo { entry: pomo, to: 0 }).await, Err(EngineError::Invalid(_))));
+    }
+    assert_eq!(names(), "abd");
+
+    // They play in the new order, and a pomo added later gets a number of its own.
+    r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 2)).await;
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:b"));
+    r.h.send(Command::Append(vec![one("c")])).await.unwrap();
+    r.secs(1).await;
+    assert_eq!(names(), "abdc");
+    let mut numbers: Vec<usize> = pomos_of(&r.snap()).iter().map(|p| p.1).collect();
+    numbers.sort();
+    numbers.dedup();
+    assert_eq!(numbers.len(), 4);
+    for gone in [a, b] {
+        assert!(matches!(r.h.send(Command::RemovePomo(gone)).await, Err(EngineError::Invalid(_))));
+    }
+
+    // With nothing left after it, the running pomo is the end of the day.
+    r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 3)).await;
+    r.h.send(Command::RemovePomo(d)).await.unwrap();
+    r.h.send(Command::RemovePomo(entry("c"))).await.unwrap();
+    r.secs(1).await;
+    assert_eq!(r.snap().core.session.as_ref().unwrap().landing.mode, LandingMode::Final);
+    let s = r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+    assert!((phase_len(&s, 3) - 5 * MIN).abs() <= 50);
+    assert!(!r.sim.is_playing());
+    assert!(matches!(r.h.send(Command::MovePomo { entry: b, to: 0 }).await, Err(EngineError::Invalid(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn removing_a_pomo_from_a_day_with_a_set_end_leaves_the_others_as_long_as_they_were() {
+    let r = two_lists();
+    // Two hours of pomos, squeezed into an hour and a half.
+    r.h.send(Command::Start(one_pomo(25, 5, 4, Some(T0 + 90 * MIN)))).await.unwrap();
+    r.secs(60).await;
+    let lengths = |s: &Snapshot| -> Vec<i64> {
+        s.core.session.as_ref().unwrap().phases.iter().map(|p| (p.end_ms - p.start_ms + MIN / 2) / MIN).collect()
+    };
+    let before = r.snap();
+    let last = before.core.session.as_ref().unwrap().phases[7].entry;
+    r.h.send(Command::RemovePomo(last)).await.unwrap();
+    r.secs(1).await;
+    let after = r.snap();
+    assert_eq!(lengths(&after)[1..], lengths(&before)[1..6]);
+    let ends = |s: &Snapshot| s.core.session.as_ref().unwrap().ends_at_ms;
+    let length = before.core.session.as_ref().unwrap().phases[6..].iter().map(|p| p.end_ms - p.start_ms).sum::<i64>();
+    assert_eq!(ends(&after), ends(&before) - length);
+
+    // The day then ends on the new time.
+    let s = r.until(100 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+    assert!((ends(&s) - ends(&after)).abs() <= 50);
 }

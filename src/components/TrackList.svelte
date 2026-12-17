@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, go, play, playback, toast } from "../lib/store.svelte";
+  import { call, play, playback, toast } from "../lib/store.svelte";
   import { dur } from "../lib/time";
   import type { Source, Track } from "../lib/types";
   import Cover from "./Cover.svelte";
@@ -27,9 +27,7 @@
       {#if covers}<Cover src={t.image_url} name={t.album?.name ?? t.name} size={36} />{/if}
       <div class="meta">
         <span class="title truncate">{t.name}</span>
-        <span class="artists truncate">
-          {#each t.artists as a, k}{#if k > 0}, {/if}<button class="link" onclick={() => a.id && go({ name: "artist", id: a.id })}>{a.name}</button>{/each}
-        </span>
+        <span class="artists truncate">{t.artists.map((a) => a.name).join(", ")}</span>
       </div>
       <button class="icon-btn q" onclick={() => queue(t)} title="Add to queue" aria-label="Add {t.name} to queue"><Icon name="queue" size={17} /></button>
       <span class="d num">{dur(t.duration_ms)}</span>
@@ -83,10 +81,6 @@
   .artists {
     color: var(--sp-sub);
     font-size: 12px;
-  }
-  .link:hover {
-    color: #fff;
-    text-decoration: underline;
   }
   .playing .title {
     font-weight: 700;

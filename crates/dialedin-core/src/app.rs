@@ -6,14 +6,14 @@
 //! keeps the platform code tiny and lets the whole app be tested headless.
 
 use crate::clock::Clock;
+use crate::day;
 use crate::engine::{self, Command, EngineError, EngineEvent, EngineHandle, Snapshot};
 use crate::model::*;
-use crate::schedule;
 use crate::spotify::auth::{self, TokenSource, Tokens};
 use crate::spotify::http::HttpSpotify;
 use crate::spotify::sim::Sim;
-use crate::spotify::{AlbumRef, RepeatMode, SpotifyApi, SpotifyError, UserProfile};
-use crate::store::{ScheduleDraft, Store, save_tokens_in};
+use crate::spotify::{ARTIST_ALBUMS_MAX, AlbumRef, RepeatMode, SpotifyApi, SpotifyError, UserProfile};
+use crate::store::{Store, save_tokens_in};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -137,6 +137,21 @@ fn arg<T: DeserializeOwned>(p: &Value, key: &str) -> Result<T, RpcError> {
 
 fn ok<T: Serialize>(v: T) -> Rpc {
     serde_json::to_value(v).map_err(|e| RpcError::new("error", e.to_string()))
+}
+
+/// How many pomos, and how many days, can be saved.
+const MAX_SAVED: usize = 10;
+
+/// Save `item` over the one with its id, or at the top of the list if it is new.
+fn keep<T>(list: &mut Vec<T>, item: T, id: impl Fn(&T) -> &str, what: &str) -> Result<(), RpcError> {
+    match list.iter().position(|x| id(x) == id(&item)) {
+        Some(i) => list[i] = item,
+        None if list.len() < MAX_SAVED => list.insert(0, item),
+        None => {
+            return Err(RpcError::invalid(format!("You can keep up to {MAX_SAVED} {what}. Delete one to make room.")));
+        }
+    }
+    Ok(())
 }
 
 impl App {
@@ -361,6 +376,8 @@ impl App {
                     "https://open.spotify.com/",
                     "https://www.spotify.com/",
                     "https://github.com/",
+                    "https://en.wikipedia.org/",
+                    "https://www.paulgraham.com/",
                 ];
                 let url: String = arg(&p, "url")?;
                 if !ALLOWED.iter().any(|a| url.starts_with(a)) {
@@ -484,8 +501,26 @@ impl App {
                 let (api, ..) = self.conn().await?;
                 let id: String = arg(&p, "id")?;
                 let artist = api.artist(&id).await?;
-                let albums = api.artist_albums(&id, 0, 50).await?;
+                let mut albums = api.artist_albums(&id, 0, ARTIST_ALBUMS_MAX).await?;
+                while albums.items.len() < 50
+                    && let Some(next) = albums.next.as_deref().and_then(|n| n.parse().ok())
+                {
+                    let more = api.artist_albums(&id, next, ARTIST_ALBUMS_MAX).await?;
+                    albums.items.extend(more.items);
+                    albums.next = more.next;
+                }
                 ok(json!({ "artist": artist, "albums": albums }))
+            }
+            // What a context is called, for music that was not started here.
+            "catalog.name" => {
+                let (api, ..) = self.conn().await?;
+                let uri: String = arg(&p, "uri")?;
+                ok(match uri.split(':').collect::<Vec<_>>()[..] {
+                    ["spotify", "playlist", id] => Some(api.playlist(id).await?.name),
+                    ["spotify", "album", id] => Some(api.album(id).await?.name),
+                    ["spotify", "artist", id] => Some(api.artist(id).await?.name),
+                    _ => None,
+                })
             }
             "catalog.search" => {
                 let (api, ..) = self.conn().await?;
@@ -523,51 +558,64 @@ impl App {
                 if pomo.name.trim().is_empty() {
                     return Err(RpcError::invalid("Give the pomo a name."));
                 }
-                {
-                    let mut s = self.0.store.lock().unwrap();
-                    if pomo.id.is_empty() {
-                        pomo.id = crate::util::new_id("pomo");
-                    }
-                    match s.data.pomos.iter_mut().find(|x| x.id == pomo.id) {
-                        Some(existing) => *existing = pomo.clone(),
-                        None => s.data.pomos.push(pomo.clone()),
-                    }
+                if pomo.id.is_empty() {
+                    pomo.id = crate::util::new_id("pomo");
                 }
+                keep(&mut self.0.store.lock().unwrap().data.pomos, pomo.clone(), |x| &x.id, "pomos")?;
                 self.save()?;
                 ok(pomo)
             }
             "pomos.delete" => {
                 let id: String = arg(&p, "id")?;
                 {
-                    let mut s = self.0.store.lock().unwrap();
-                    s.data.pomos.retain(|x| x.id != id);
-                    s.data.schedule.entries.retain(|e| e.pomo_id != id);
+                    let data = &mut self.0.store.lock().unwrap().data;
+                    data.pomos.retain(|x| x.id != id);
+                    for day in data.days.iter_mut().chain([&mut data.day]) {
+                        day.pomos.retain(|x| *x != id);
+                    }
                 }
                 self.save()?;
                 ok(())
             }
-            "schedule.get" => ok(self.0.store.lock().unwrap().data.schedule.clone()),
-            "schedule.set" => {
-                let draft: ScheduleDraft = arg(&p, "schedule")?;
-                self.0.store.lock().unwrap().data.schedule = draft;
+            "days.list" => ok(self.0.store.lock().unwrap().data.days.clone()),
+            "days.save" => {
+                let mut day: Day = arg(&p, "day")?;
+                if day.name.trim().is_empty() {
+                    return Err(RpcError::invalid("Give the day a name."));
+                }
+                if day.id.is_empty() {
+                    day.id = crate::util::new_id("day");
+                }
+                keep(&mut self.0.store.lock().unwrap().data.days, day.clone(), |x| &x.id, "days")?;
+                self.save()?;
+                ok(day)
+            }
+            "days.delete" => {
+                let id: String = arg(&p, "id")?;
+                self.0.store.lock().unwrap().data.days.retain(|x| x.id != id);
+                self.save()?;
+                ok(())
+            }
+            "day.get" => ok(self.0.store.lock().unwrap().data.day.clone()),
+            "day.set" => {
+                let day: Day = arg(&p, "day")?;
+                self.0.store.lock().unwrap().data.day = day;
                 self.save()?;
                 ok(())
             }
 
             "session.preview" => {
-                let plan: SchedulePlan = arg(&p, "plan")?;
+                let plan: DayPlan = arg(&p, "plan")?;
                 let now = match self.conn().await {
                     Ok((_, _, clock)) => clock.now_ms(),
                     Err(_) => crate::clock::wall_ms(),
                 };
-                ok(schedule::preview(&plan, now))
-            }
-            "session.suggest" => {
-                let (repeat, scale) = schedule::suggest_repeat(arg(&p, "avail_ms")?, arg(&p, "pomo_ms")?);
-                ok(json!({ "repeat": repeat, "scale": scale }))
+                ok(day::preview(&plan, now))
             }
             "session.start" => self.engine_waking_spotify(Command::Start(arg(&p, "plan")?)).await,
-            "session.append" => self.engine(Command::Append(arg(&p, "entries")?)).await,
+            "session.append" => self.engine(Command::Append(arg(&p, "pomos")?)).await,
+            "session.move" => self.engine(Command::MovePomo { entry: arg(&p, "entry")?, to: arg(&p, "to")? }).await,
+            "session.remove" => self.engine(Command::RemovePomo(arg(&p, "entry")?)).await,
             "session.stop" => self.engine(Command::Stop).await,
             "session.skip" => self.engine(Command::SkipPhase).await,
             "session.extend" => self.engine(Command::Extend(arg(&p, "ms")?)).await,
@@ -687,7 +735,7 @@ mod tests {
 
         let lists = app.rpc("library.playlists", json!({})).await.unwrap();
         let focus = lists["items"][0].clone();
-        let rest = lists["items"][3].clone();
+        let recharge = lists["items"][3].clone();
         assert_eq!(focus["name"], "Iron Hours");
         // A followed playlist has no readable tracks but still has a page.
         let followed = app.rpc("catalog.playlist", json!({ "id": lists["items"][5]["id"] })).await.unwrap();
@@ -702,12 +750,12 @@ mod tests {
                 "pomos.save",
                 json!({ "pomo": { "id": "", "name": "Metal 45/15",
                     "focus": { "secs": 2700, "source": source(&focus), "order": "shuffle" },
-                    "rest": { "secs": 900, "source": source(&rest), "order": "shuffle" } } }),
+                    "recharge": { "secs": 900, "source": source(&recharge), "order": "shuffle" } } }),
             )
             .await
             .unwrap();
         assert!(pomo["id"].as_str().unwrap().starts_with("pomo_"));
-        let plan = json!({ "entries": [{ "pomo": pomo, "repeat": 2 }] });
+        let plan = json!({ "pomos": [pomo, pomo] });
         let preview = app.rpc("session.preview", json!({ "plan": plan })).await.unwrap();
         assert_eq!(preview["blocks"].as_array().unwrap().len(), 4);
         assert_eq!(preview["nominal_ms"], 7_200_000);
@@ -718,8 +766,22 @@ mod tests {
         assert_eq!(snap["session"]["status"], "running");
         assert_eq!(snap["session"]["phases"][0]["kind"], "focus");
         assert_eq!(snap["playback"]["is_playing"], true);
-        let err = app.rpc("player.play", json!({ "source": source(&rest) })).await.unwrap_err();
+        let err = app.rpc("player.play", json!({ "source": source(&recharge) })).await.unwrap_err();
         assert_eq!(err.code, "locked");
+
+        // The second pomo can move and go; the running one cannot.
+        let (running, later) = (&snap["session"]["phases"][0]["entry"], &snap["session"]["phases"][2]["entry"]);
+        app.rpc("session.move", json!({ "entry": later, "to": 0 })).await.unwrap();
+        app.rpc("session.remove", json!({ "entry": later })).await.unwrap();
+        assert_eq!(app.rpc("session.remove", json!({ "entry": running })).await.unwrap_err().code, "invalid");
+
+        for (uri, name) in [
+            (focus["uri"].as_str().unwrap(), json!("Iron Hours")),
+            ("spotify:artist:simar0", json!("Anvil Choir")),
+            ("spotify:user:someone:collection", Value::Null),
+        ] {
+            assert_eq!(app.rpc("catalog.name", json!({ "uri": uri })).await.unwrap(), name);
+        }
 
         // Events reached subscribers.
         let mut kinds = std::collections::HashSet::new();
@@ -738,6 +800,73 @@ mod tests {
         assert_eq!(again.rpc("pomos.list", json!({})).await.unwrap().as_array().unwrap().len(), 1);
         assert_eq!(app.rpc("nope", json!({})).await.unwrap_err().code, "unknown_method");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn days_hold_pomos_by_id_and_ten_of_each_can_be_saved() {
+        let (app, dir) = app();
+        let pomo = |name: &str| json!({ "pomo": { "id": "", "name": name, "focus": { "secs": 1500 }, "recharge": { "secs": 300 } } });
+        for i in 0..10 {
+            app.rpc("pomos.save", pomo(&format!("p{i}"))).await.unwrap();
+        }
+        assert_eq!(app.rpc("pomos.save", pomo("one too many")).await.unwrap_err().code, "invalid");
+        let pomos = app.rpc("pomos.list", json!({})).await.unwrap();
+        assert_eq!(pomos.as_array().unwrap().len(), 10);
+        assert_eq!(pomos[0]["name"], "p9", "the newest is on top");
+        let mut edited = pomos[3].clone();
+        edited["name"] = json!("Edited");
+        app.rpc("pomos.save", json!({ "pomo": edited })).await.unwrap();
+        assert_eq!(
+            app.rpc("pomos.list", json!({})).await.unwrap()[3]["name"],
+            "Edited",
+            "a full list can still be edited"
+        );
+
+        let (a, b) = (pomos[0]["id"].clone(), pomos[1]["id"].clone());
+        assert_eq!(app.rpc("days.save", json!({ "day": { "name": " " } })).await.unwrap_err().code, "invalid");
+        let monday = app.rpc("days.save", json!({ "day": { "name": "Monday", "pomos": [a, b, a] } })).await.unwrap();
+        assert!(monday["id"].as_str().unwrap().starts_with("day_"));
+        app.rpc("day.set", json!({ "day": monday })).await.unwrap();
+
+        // A deleted pomo leaves every day, also the one being set up.
+        app.rpc("pomos.delete", json!({ "id": a })).await.unwrap();
+        assert_eq!(app.rpc("days.list", json!({})).await.unwrap()[0]["pomos"], json!([b]));
+        assert_eq!(app.rpc("day.get", json!({})).await.unwrap()["pomos"], json!([b]));
+
+        for i in 1..10 {
+            app.rpc("days.save", json!({ "day": { "name": format!("d{i}") } })).await.unwrap();
+        }
+        assert_eq!(app.rpc("days.save", json!({ "day": { "name": "Eleventh" } })).await.unwrap_err().code, "invalid");
+        app.rpc("days.delete", json!({ "id": monday["id"] })).await.unwrap();
+        assert_eq!(app.rpc("days.list", json!({})).await.unwrap().as_array().unwrap().len(), 9);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_artist_page_stays_inside_spotifys_limits() {
+        let (app, dir) = app();
+        app.rpc("demo.start", json!({ "rate": 1 })).await.unwrap();
+        let artist = app.rpc("catalog.artist", json!({ "id": "simar0" })).await.unwrap();
+        let albums = artist["albums"]["items"].as_array().unwrap();
+        assert_eq!(albums.len(), 12, "more than one request's worth");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn only_known_sites_can_be_opened() {
+        let (app, dir) = app();
+        for url in [
+            "https://developer.spotify.com/dashboard",
+            "https://en.wikipedia.org/wiki/Pomodoro_Technique",
+            "https://en.wikipedia.org/wiki/Cal_Newport#Attention_management",
+            "https://www.paulgraham.com/makersschedule.html",
+        ] {
+            app.rpc("app.open", json!({ "url": url })).await.unwrap();
+        }
+        for url in ["https://example.com/", "file:///etc/passwd", "https://en.wikipedia.org.example.com/"] {
+            assert!(app.rpc("app.open", json!({ "url": url })).await.is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { app, closeEditor, deletePomo, pickFor, saveEditor, updateSettings } from "../lib/store.svelte";
-  import type { PhaseKind, Preset } from "../lib/types";
+  import { MAX_SAVED, addToDay, app, closeEditor, deletePomo, live, pickFor, saveEditor, updateSettings } from "../lib/store.svelte";
+  import type { PhaseKind, Pomo, Preset } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Signature from "./Signature.svelte";
@@ -8,14 +8,14 @@
   const ed = $derived(app.editor!);
   const pomo = $derived(ed.pomo);
   const focusMin = $derived(Math.round(pomo.focus.secs / 60));
-  const restMin = $derived(Math.round(pomo.rest.secs / 60));
-  const ready = $derived(!!pomo.focus.source && (pomo.rest.secs === 0 || !!pomo.rest.source));
+  const rechargeMin = $derived(Math.round(pomo.recharge.secs / 60));
+  const ready = $derived(!!pomo.focus.source && (pomo.recharge.secs === 0 || !!pomo.recharge.source));
   const presets = $derived(app.status?.settings.presets ?? []);
 
-  const LIMITS = { focus: [5, 180], rest: [0, 90] } as const;
-  const sides: { kind: PhaseKind; title: string }[] = [
-    { kind: "focus", title: "Focus Block" },
-    { kind: "rest", title: "Rest Block" },
+  const LIMITS = { focus: [5, 180], recharge: [0, 90] } as const;
+  const sides: { kind: PhaseKind; title: string; sound: string }[] = [
+    { kind: "focus", title: "Focus Block", sound: "Focus music" },
+    { kind: "recharge", title: "Recharge Block", sound: "Recharge sounds" },
   ];
 
   function clampMin(kind: PhaseKind, value: number) {
@@ -29,7 +29,7 @@
 
   function usePreset(p: Preset) {
     setMinutes("focus", p.focus_min);
-    setMinutes("rest", p.rest_min);
+    setMinutes("recharge", p.recharge_min);
   }
 
   // Right-click on a preset opens it for changes.
@@ -47,10 +47,15 @@
     const saved: Preset = {
       name: preset.name.trim() || presets[index].name,
       focus_min: clampMin("focus", preset.focus_min),
-      rest_min: clampMin("rest", preset.rest_min),
+      recharge_min: clampMin("recharge", preset.recharge_min),
     };
     void updateSettings({ presets: presets.map((p, i) => (i === index ? saved : $state.snapshot(p))) });
     changing = null;
+  }
+
+  async function addSaved(p: Pomo) {
+    closeEditor();
+    await addToDay(p);
   }
 
   async function remove() {
@@ -60,8 +65,20 @@
 </script>
 
 <div class="page">
+  {#if ed.forDay && live() && app.pomos.length > 0}
+    <p class="muted">Add one of your pomos, or make a new one.</p>
+    <div class="saved">
+      {#each app.pomos as p (p.id)}
+        <button class="btn" onclick={() => addSaved(p)}><Signature pomo={p} size={16} inline />{p.name}</button>
+      {/each}
+    </div>
+  {/if}
+  {#if !pomo.id && app.pomos.length >= MAX_SAVED}
+    <p class="lede">You can keep up to {MAX_SAVED} pomos. Delete one to make a new one.</p>
+    <div class="actions"><button class="btn big" onclick={closeEditor}>Back</button></div>
+  {:else}
   <div class="head">
-    <Signature focus={focusMin} rest={restMin} size={44} />
+    <Signature {pomo} size={52} />
     <div class="titles">
       <input class="title" bind:value={pomo.name} placeholder="New pomo" aria-label="Name" maxlength="60" />
       <input class="about" bind:value={pomo.description} placeholder="Description (optional)" aria-label="Description" maxlength="140" />
@@ -71,13 +88,13 @@
   <div class="presets" role="group" aria-label="Presets">
     {#each presets as p, i}
       <button
-        class="chip num"
-        aria-pressed={focusMin === p.focus_min && restMin === p.rest_min}
+        class="chip"
+        aria-pressed={focusMin === p.focus_min && rechargeMin === p.recharge_min}
         title="Right-click to change"
         onclick={() => usePreset(p)}
         oncontextmenu={(e) => change(e, i)}
       >
-        {p.name} <span>{p.focus_min}/{p.rest_min}</span>
+        {p.name} <span class="figure">{p.focus_min}/{p.recharge_min}</span>
       </button>
     {/each}
   </div>
@@ -85,22 +102,22 @@
     <form class="change" onsubmit={savePreset}>
       <input class="field" bind:value={changing.preset.name} aria-label="Preset name" maxlength="30" />
       <input class="field num" type="number" bind:value={changing.preset.focus_min} aria-label="Preset focus minutes" />
-      <input class="field num" type="number" bind:value={changing.preset.rest_min} aria-label="Preset rest minutes" />
+      <input class="field num" type="number" bind:value={changing.preset.recharge_min} aria-label="Preset recharge minutes" />
       <button class="btn">Save preset</button>
       <button class="btn quiet" type="button" onclick={() => (changing = null)}>Cancel</button>
     </form>
   {/if}
 
   <div class="sides">
-    {#each sides as { kind, title }}
+    {#each sides as { kind, title, sound }}
       {@const side = pomo[kind]}
-      <section class={kind} class:off={kind === "rest" && restMin === 0}>
+      <section class={kind} class:off={kind === "recharge" && rechargeMin === 0}>
         <div class="row1">
           <h2>{title}</h2>
           <div class="mins">
             <button class="icon-btn" onclick={() => setMinutes(kind, side.secs / 60 - 5)} aria-label="5 minutes less"><Icon name="minus" size={15} /></button>
             <input
-              class="field num"
+              class="field figure"
               type="number"
               min={LIMITS[kind][0]}
               max={LIMITS[kind][1]}
@@ -123,7 +140,7 @@
             <span class="muted">Change</span>
           {:else}
             <span class="plus"><Icon name="plus" /></span>
-            <span class="sname">Pick {title} music</span>
+            <span class="sname">{sound}</span>
           {/if}
         </button>
 
@@ -138,15 +155,24 @@
   <div class="actions">
     <button class="btn primary big" disabled={!ready} onclick={saveEditor}>Save pomo</button>
     <button class="btn big quiet" onclick={closeEditor}>Cancel</button>
-    {#if !ed.isNew}
+    {#if pomo.id}
       <button class="btn big quiet danger del" onclick={remove}><Icon name="trash" size={16} />Delete</button>
     {/if}
   </div>
+  {/if}
 </div>
 
 <style>
   .page {
     max-width: 980px;
+  }
+  .saved {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 30px;
+    padding-bottom: 30px;
+    border-bottom: 1px solid var(--line);
   }
   .head {
     display: flex;
@@ -206,7 +232,7 @@
   }
   .chip span {
     margin-left: 6px;
-    font: 700 15px/1 var(--display);
+    font-size: 17px;
   }
   .chip:hover {
     background: var(--raise);
@@ -219,10 +245,10 @@
     border-bottom: 1px solid var(--line);
   }
   section {
-    padding: 22px 28px 24px 0;
+    padding: 22px 22px 24px 0;
   }
-  section.rest {
-    padding: 22px 0 24px 28px;
+  section.recharge {
+    padding: 22px 0 24px 22px;
     border-left: 1px solid var(--line);
   }
   .row1 {
@@ -232,20 +258,20 @@
   }
   h2 {
     font: 500 18px/1 var(--ui);
+    white-space: nowrap;
     color: var(--focus);
   }
-  .rest h2 {
-    color: var(--rest);
+  .recharge h2 {
+    color: var(--recharge);
   }
   .mins {
     display: flex;
     align-items: center;
-    gap: 4px;
   }
   .mins input {
-    width: 62px;
+    width: 58px;
     text-align: center;
-    font: 700 18px/1 var(--display);
+    font-size: 21px;
     appearance: textfield;
     -moz-appearance: textfield;
   }
@@ -323,5 +349,18 @@
   }
   .del {
     margin-left: auto;
+  }
+  @media (max-width: 900px) {
+    .sides {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    section,
+    section.recharge {
+      padding: 22px 0 24px;
+      border-left: 0;
+    }
+    section.recharge {
+      border-top: 1px solid var(--line);
+    }
   }
 </style>

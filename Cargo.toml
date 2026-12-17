@@ -4,7 +4,9 @@ members = ["crates/dialedin-core", "crates/dialedin-devserver", "src-tauri"]
 default-members = ["crates/dialedin-core", "crates/dialedin-devserver"]
 
 [workspace.package]
-version = "0.1.0"
+# The only place the app's version is written. Settings, the About window and the
+# packaged app all read it from here.
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 authors = ["Mitchell Reynolds"]

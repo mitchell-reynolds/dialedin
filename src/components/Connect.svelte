@@ -1,13 +1,16 @@
 <script lang="ts">
   import { app, call, toast } from "../lib/store.svelte";
+  import type { Side } from "../lib/types";
+  import Brand from "./Brand.svelte";
   import Icon from "./Icon.svelte";
-  import Mark from "./Mark.svelte";
   import Signature from "./Signature.svelte";
 
   const st = $derived(app.status!);
   let clientId = $state(app.status?.client_id ?? "");
   let busy = $state(false);
   const DASHBOARD = "https://developer.spotify.com/dashboard";
+  const side = (min: number): Side => ({ secs: min * 60, source: null, order: "shuffle" });
+  const SAMPLE = { focus: side(45), recharge: side(15) };
 
   async function copy(text: string, what: string) {
     try {
@@ -34,13 +37,13 @@
 <div class="wrap">
   <div class="drag" data-tauri-drag-region></div>
   <div class="intro">
-    <div class="brand"><Mark size={34} /><span>dialedin</span></div>
+    <Brand size={34} />
     <h1>Two playlists.<br />One timer.</h1>
     <p>
-      Focus to one soundtrack, rest to another. dialedin switches the music when a block ends, on a song boundary, so you
+      Focus to one soundtrack, recharge to another. dialedin switches the music when a block ends, on a song boundary, so you
       never need an alarm to know it is time to stop.
     </p>
-    <div class="sample"><Signature focus={45} rest={15} size={64} /><span>45 minutes of focus,<br />15 minutes of rest.</span></div>
+    <div class="sample"><Signature pomo={SAMPLE} size={64} /><span>45 minutes of focus,<br />15 minutes of recharge.</span></div>
   </div>
 
   <div class="setup">
@@ -106,13 +109,6 @@
     gap: 22px;
     border-right: 1px solid var(--line);
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font: 600 20px/1 var(--ui);
-    color: var(--bone);
-  }
   h1 {
     font: 600 64px/0.98 var(--display);
     letter-spacing: -0.02em;
@@ -170,7 +166,8 @@
   }
   li::before {
     content: counter(step);
-    font: 700 22px/1 var(--display);
+    font: 500 24px/1 var(--display);
+    font-variant-numeric: lining-nums;
     color: var(--bone);
     grid-row: 1 / 3;
   }

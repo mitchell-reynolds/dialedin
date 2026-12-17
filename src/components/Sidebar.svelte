@@ -1,24 +1,25 @@
 <script lang="ts">
-  import { addToSchedule, app, editPomo, go, isBrowsing, session } from "../lib/store.svelte";
-  import { ratio } from "../lib/time";
+  import { addToDay, app, editPomo, go, isBrowsing, live, openDay } from "../lib/store.svelte";
+  import type { Day, Pomo } from "../lib/types";
+  import Brand from "./Brand.svelte";
   import Icon from "./Icon.svelte";
-  import Mark from "./Mark.svelte";
+  import SideSection from "./SideSection.svelte";
+  import Signature from "./Signature.svelte";
 
-  const live = $derived(!!session() && session()!.status !== "done");
+  const run = $derived(live());
+  const home = $derived(app.route.name === "home");
+  const inDay = (d: Day) => d.pomos.flatMap((id) => app.pomos.find((p) => p.id === id) ?? []);
 </script>
 
 <aside>
   <div class="drag" data-tauri-drag-region></div>
-  <button class="brand" onclick={() => go({ name: "home" })} aria-label="dialedin home">
-    <Mark size={24} />
-    <span>dialedin</span>
-  </button>
+  <button class="brand" onclick={() => go({ name: "home" })} aria-label="dialedin home"><Brand /></button>
 
   <nav>
-    <button class="item" aria-current={app.route.name === "home" ? "page" : undefined} onclick={() => go({ name: "home" })}>
+    <button class="item" aria-current={home ? "page" : undefined} onclick={() => go({ name: "home" })}>
       <Icon name="clock" />
-      <span>Schedule</span>
-      {#if live}<i class="live" class:rest={session()!.phases[session()!.current]?.kind === "rest"}></i>{/if}
+      <span>Your Day</span>
+      {#if run}<i class="live {run.phases[run.current].kind}"></i>{/if}
     </button>
     <button class="item" aria-current={isBrowsing() ? "page" : undefined} onclick={() => go({ name: "spotify" })}>
       <Icon name="library" />
@@ -26,24 +27,32 @@
     </button>
   </nav>
 
-  <div class="section">
-    <span>Pomos</span>
-    <button class="icon-btn" onclick={() => editPomo()} title="New pomo" aria-label="New pomo"><Icon name="plus" size={16} /></button>
-  </div>
-  <div class="pomos">
-    {#each app.pomos as s (s.id)}
-      <div class="pomo" class:on={app.route.name === "editor" && app.editor?.pomo.id === s.id}>
-        <button class="open" onclick={() => editPomo(s)} title="Edit {s.name}">
-          <span class="truncate">{s.name}</span>
-          <span class="ratio">{ratio(s.focus.secs, s.rest.secs)}</span>
+  <div class="saved">
+    <SideSection title="Days" items={app.days} empty="Saved days appear here." newLabel="New day" onnew={() => openDay()}>
+      {#snippet row(d: Day)}
+        <button class="entry open" class:on={home && !run && app.day.id === d.id} onclick={() => openDay(d)} title="Open {d.name}">
+          <span class="truncate">{d.name}</span>
+          <span class="shape" aria-hidden="true">
+            {#each inDay(d) as p}
+              <i class="focus" style:flex-grow={p.focus.secs}></i><i class="recharge" style:flex-grow={p.recharge.secs}></i>
+            {/each}
+          </span>
         </button>
-        <button class="icon-btn add" onclick={() => addToSchedule(s.id)} title="Add to the schedule" aria-label="Add {s.name} to the schedule">
-          <Icon name="plus" size={15} />
-        </button>
-      </div>
-    {:else}
-      <p class="empty">Saved pomos appear here.</p>
-    {/each}
+      {/snippet}
+    </SideSection>
+    <SideSection title="Pomos" items={app.pomos} empty="Saved pomos appear here." newLabel="New pomo" onnew={() => editPomo()}>
+      {#snippet row(p: Pomo)}
+        <div class="entry" class:on={app.route.name === "editor" && app.editor?.pomo.id === p.id}>
+          <button class="open" onclick={() => editPomo(p)} title="Edit {p.name}">
+            <span class="truncate">{p.name}</span>
+            <Signature pomo={p} size={17} inline />
+          </button>
+          <button class="icon-btn add" onclick={() => addToDay(p)} title="Add to your day" aria-label="Add {p.name} to your day">
+            <Icon name="plus" size={15} />
+          </button>
+        </div>
+      {/snippet}
+    </SideSection>
   </div>
 
   <div class="foot">
@@ -68,17 +77,12 @@
     padding: 0 10px 10px;
   }
   .drag {
-    height: 34px;
+    /* The window buttons sit here, and do not grow with the zoom. */
+    height: calc(34px / var(--zoom, 1));
     flex: none;
   }
   .brand {
-    display: flex;
-    align-items: center;
-    gap: 9px;
     padding: 6px 10px 14px;
-    color: var(--bone);
-    font: 600 17px/1 var(--ui);
-    letter-spacing: -0.01em;
     align-self: flex-start;
   }
   nav,
@@ -108,68 +112,77 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--focus);
     margin-left: auto;
   }
-  .live.rest {
-    background: var(--rest);
+  .focus {
+    background: var(--focus);
   }
-  .section {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 22px 4px 6px 10px;
-    color: var(--dim);
-    font-size: 12px;
+  .recharge {
+    background: var(--recharge);
   }
-  .pomos {
+  .saved {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
   }
-  .pomo {
+  .entry {
     display: flex;
     align-items: center;
     border-radius: 8px;
-    padding-right: 2px;
   }
-  .pomo:hover {
+  .entry:hover {
     background: rgba(250, 249, 245, 0.05);
   }
   .open {
     flex: 1;
     min-width: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 56px;
-    align-items: baseline;
-    gap: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
     height: 34px;
-    padding: 0 0 0 10px;
-    text-align: center;
+    padding: 0 10px;
     color: var(--text);
+    text-align: left;
   }
-  .ratio {
-    font: 700 14px/1 var(--display);
-    color: var(--bone);
+  button.entry {
+    flex: none;
+  }
+  .shape {
+    display: flex;
+    gap: 1px;
+    width: 76px;
+    height: 8px;
+    border-radius: 2px;
+    overflow: hidden;
+    flex: none;
+  }
+  .shape i {
+    flex: 1 1 0;
+  }
+  .shape .recharge {
+    margin-right: 1px;
   }
   .add {
-    opacity: 0;
+    display: none;
   }
-  .pomo:hover .add,
-  .add:focus-visible {
-    opacity: 1;
-  }
-  .empty {
-    padding: 4px 10px;
-    color: var(--dim);
-    font-size: 12px;
+  .entry:hover .add,
+  .entry:focus-within .add {
+    display: inline-grid;
   }
   .foot {
     padding-top: 8px;
     border-top: 1px solid var(--line);
+  }
+  @media (max-height: 560px) {
+    aside {
+      overflow-y: auto;
+    }
+    .saved {
+      flex: none;
+      overflow: visible;
+      margin-bottom: 14px;
+    }
   }
   .demo {
     margin: 8px 6px 2px;

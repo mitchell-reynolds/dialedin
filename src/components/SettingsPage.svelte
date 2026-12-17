@@ -10,7 +10,7 @@
   <h1 class="page-title">dialedin</h1>
 
   <section>
-    <h2>The end of a schedule</h2>
+    <h2>The end of your Day</h2>
     <label class="line">
       <span>
         <b>Fade out</b>
@@ -19,7 +19,7 @@
       <input type="range" min="0" max="300" step="30" aria-label="Fade out, in seconds" value={set.wind_down_secs} onchange={(e) => updateSettings({ wind_down_secs: Number(e.currentTarget.value) })} />
     </label>
     <label class="line">
-      <span><b>Bell</b><small>One soft bell when the schedule is over. Blocks inside it never ring.</small></span>
+      <span><b>Bell</b><small>One soft bell when your Day is over. Blocks inside it never ring.</small></span>
       <span class="pair">
         <button class="btn" onclick={() => call("app.test_bell")}>Hear it</button>
         <input type="checkbox" checked={set.bell} onchange={(e) => updateSettings({ bell: e.currentTarget.checked })} />

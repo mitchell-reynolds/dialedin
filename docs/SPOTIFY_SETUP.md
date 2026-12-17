@@ -1,6 +1,6 @@
 # Connecting Spotify
 
-DialedIn controls Spotify through the official Web API. Spotify requires each personal app to use its own Client ID, so there is a one-time setup. It takes about two minutes & costs nothing.
+dialedin controls Spotify through the official Web API. Spotify requires each personal app to use its own Client ID, so there is a one-time setup. It takes about two minutes & costs nothing.
 
 ## What you need
 
@@ -11,16 +11,16 @@ DialedIn controls Spotify through the official Web API. Spotify requires each pe
 
 1. Go to <https://developer.spotify.com/dashboard> & log in with your Spotify account. Accept the developer terms if asked.
 2. Choose **Create app**.
-   - **App name** & **description**: anything, eg "DialedIn".
+   - **App name** & **description**: anything, eg "dialedin".
    - **Redirect URI**: `http://127.0.0.1:8888/callback`
    - **APIs used**: tick **Web API**.
 3. Save, open the app's **Settings**, & copy the **Client ID** (32 characters).
-4. In DialedIn, paste the Client ID & press **Connect to Spotify**.
-5. Your browser opens Spotify's permission page. Approve it. The tab says "DialedIn is connected" & the app continues on its own.
+4. In dialedin, paste the Client ID & press **Connect to Spotify**.
+5. Your browser opens Spotify's permission page. Approve it. The tab says "dialedin is connected" & the app continues on its own.
 
-You never need the Client Secret. DialedIn uses the Authorization Code flow with PKCE, which has no secret.
+You never need the Client Secret. dialedin uses the Authorization Code flow with PKCE, which has no secret.
 
-## What DialedIn asks permission for
+## What dialedin asks permission for
 
 | Scope | Used for |
 | --- | --- |
@@ -30,13 +30,13 @@ You never need the Client Secret. DialedIn uses the Authorization Code flow with
 | `user-library-read` | Liked Songs & saved albums. |
 | `user-follow-read` | Artists you follow. |
 
-DialedIn never modifies your library or playlists.
+dialedin never modifies your library or playlists.
 
 ## Where things are stored
 
 Everything stays on your Mac, in `~/Library/Application Support/io.github.mitchell-reynolds.dialedin/`:
 
-- `dialedin.json`: your splits, the stack you are building, settings, & the Client ID.
+- `dialedin.json`: your pomos & days, the day you are setting up, settings, & the Client ID.
 - `auth.json`: the access & refresh tokens Spotify issued, readable only by your user account.
 
 **Disconnect** in Settings deletes `auth.json`. To revoke access on Spotify's side as well, remove the app under <https://www.spotify.com/account/apps/>.
@@ -52,7 +52,7 @@ A Spotify app in development mode works for its owner plus up to four more peopl
 | "INVALID_CLIENT: Invalid redirect URI" in the browser | The Redirect URI in the dashboard must be exactly `http://127.0.0.1:8888/callback`. `localhost` is not accepted by Spotify. |
 | The browser never opens | Use **Copy the sign-in link** on the connect screen & paste it into a browser on the same Mac. |
 | "Spotify Premium is required to control playback" | The account that signed in is not Premium. |
-| "No Spotify device is available" | Open Spotify on this Mac or another device. DialedIn's **Open Spotify** button starts it in the background. |
-| A playlist shows no songs | Spotify shares song lists only for playlists you own. It still plays & still works in a split. |
-| Port 8888 is busy | DialedIn falls back to a free port automatically. Spotify accepts any port on `127.0.0.1` for PKCE sign-ins as long as the path is `/callback`. |
+| "No Spotify device is available" | Open Spotify on this Mac or another device. dialedin's **Open Spotify** button starts it in the background. |
+| A playlist shows no songs | Spotify shares song lists only for playlists you own. It still plays & still works in a pomo. |
+| Port 8888 is busy | dialedin falls back to a free port automatically. Spotify accepts any port on `127.0.0.1` for PKCE sign-ins as long as the path is `/callback`. |
 | Everything stops after about an hour | It should not: tokens refresh on their own. If it does, disconnect & connect again, & please open an issue. |

@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "dialedin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dialedin-core",
  "serde",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "dialedin-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "dialedin-devserver"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "dialedin-core",
