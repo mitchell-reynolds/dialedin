@@ -1,6 +1,6 @@
 //! End-to-end sessions against the simulated Spotify, on a paused clock.
 //!
-//! These tests run whole days in virtual time: hours of "music" finish in
+//! These tests run whole sessions in virtual time: hours of "music" finish in
 //! milliseconds, and every boundary is checked against the tolerance window.
 
 use dialedin_core::clock::Clock;
@@ -124,7 +124,7 @@ async fn a_pomo_lands_on_song_boundaries_and_rings_the_bell() {
     let recharge: Vec<i64> = vec![180; 10];
     let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
     let mut events = r.h.subscribe();
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 20, 25), ("recharge", 10, 5), PlayOrder::InOrder); 1],
         finish_at_ms: None,
     };
@@ -167,12 +167,12 @@ async fn a_pomo_lands_on_song_boundaries_and_rings_the_bell() {
 /// which lands the block exactly on 25:00.
 const TRICKY: [i64; 11] = [300, 300, 300, 300, 200, 500, 150, 100, 130, 90, 480];
 
-fn tricky_plan(order: PlayOrder) -> DayPlan {
+fn tricky_plan(order: PlayOrder) -> SessionPlan {
     let mut sp = pomo("s", ("focus", 11, 25), ("recharge", 6, 5), order);
     // No track count: the engine then starts at the top of the list, which
     // keeps this scenario predictable.
     sp.focus.source.as_mut().unwrap().total = None;
-    DayPlan { pomos: vec![sp; 1], finish_at_ms: None }
+    SessionPlan { pomos: vec![sp; 1], finish_at_ms: None }
 }
 
 #[tokio::test(start_paused = true)]
@@ -220,7 +220,7 @@ async fn next_always_plays_the_song_that_was_shown_as_next() {
     let focus: Vec<i64> = (0..40).map(|i| 150 + (i * 37) % 210).collect();
     let recharge: Vec<i64> = vec![180; 6];
     let r = rig(&[("focus", false, &focus), ("recharge", false, &recharge)]);
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 40, 25), ("recharge", 6, 5), PlayOrder::Shuffle); 1],
         finish_at_ms: None,
     };
@@ -350,7 +350,7 @@ async fn a_song_queued_by_hand_plays_next_and_only_once() {
     // Queueing is for Recharge Blocks, so the tricky list is the recharge music here.
     let mut sp = pomo("s", ("recharge", 6, 5), ("focus", 11, 25), PlayOrder::Shuffle);
     sp.recharge.source.as_mut().unwrap().total = None;
-    r.h.send(Command::Start(DayPlan { pomos: vec![sp; 2], finish_at_ms: None })).await.unwrap();
+    r.h.send(Command::Start(SessionPlan { pomos: vec![sp; 2], finish_at_ms: None })).await.unwrap();
     r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     r.secs(30).await;
     r.h.send(Command::QueueAdd("spotify:track:t18".into())).await.unwrap();
@@ -449,7 +449,7 @@ async fn skipping_songs_never_breaks_the_window() {
     let focus: Vec<i64> = (0..40).map(|i| 150 + (i * 37) % 210).collect();
     let recharge: Vec<i64> = (0..20).map(|i| 170 + (i * 53) % 160).collect();
     let r = rig(&[("focus", false, &focus), ("recharge", false, &recharge)]);
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 40, 45), ("recharge", 20, 15), PlayOrder::Shuffle); 2],
         finish_at_ms: None,
     };
@@ -479,7 +479,7 @@ async fn a_long_piece_is_faded_out_at_the_target() {
     let focus: Vec<i64> = vec![600; 6];
     let recharge: Vec<i64> = vec![180; 6];
     let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 6, 25), ("recharge", 6, 5), PlayOrder::InOrder); 1],
         finish_at_ms: None,
     };
@@ -504,7 +504,7 @@ async fn a_finish_time_is_met_exactly_and_drift_is_absorbed() {
     let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
     let mut events = r.h.subscribe();
     let anchor = T0 + 60 * MIN;
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder); 2],
         finish_at_ms: Some(anchor),
     };
@@ -599,7 +599,7 @@ async fn any_block_can_change_during_a_recharge_block() {
 async fn outages_at_a_boundary_are_retried() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 15), PlayOrder::InOrder); 2],
         finish_at_ms: None,
     };
@@ -621,7 +621,7 @@ async fn starting_without_a_device_is_a_clear_error() {
     let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
     r.sim.drop_devices();
     r.secs(6).await;
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder); 1],
         finish_at_ms: None,
     };
@@ -634,7 +634,7 @@ async fn starting_without_a_device_is_a_clear_error() {
 async fn repeat_one_and_skip_phase_and_stop() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
-    let plan = DayPlan {
+    let plan = SessionPlan {
         pomos: vec![pomo("s", ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder); 2],
         finish_at_ms: None,
     };
@@ -656,12 +656,12 @@ async fn repeat_one_and_skip_phase_and_stop() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn pomos_can_be_added_to_a_running_day() {
+async fn pomos_can_be_added_to_a_running_session() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("recharge", true, &a), ("other", true, &a)]);
     let one = |name: &str, focus: &str| pomo(name, (focus, 30, 25), ("recharge", 30, 5), PlayOrder::InOrder);
-    r.h.send(Command::Start(DayPlan { pomos: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
-    // During the last block of the original day, add another pomo.
+    r.h.send(Command::Start(SessionPlan { pomos: vec![one("a", "focus")], finish_at_ms: None })).await.unwrap();
+    // During the last block of the original session, add another pomo.
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert_eq!(r.snap().core.session.as_ref().unwrap().landing.mode, LandingMode::Final);
     r.h.send(Command::Append(vec![one("b", "other")])).await.unwrap();
@@ -704,7 +704,7 @@ async fn liked_songs_and_artists_work_as_music_too() {
         focus: Side { secs: 25 * 60, source: Some(Source::liked(None)), order: PlayOrder::Shuffle },
         recharge: Side { secs: 5 * 60, source: Some(artist), order: PlayOrder::InOrder },
     };
-    r.h.send(Command::Start(DayPlan { pomos: vec![sp; 1], finish_at_ms: None })).await.unwrap();
+    r.h.send(Command::Start(SessionPlan { pomos: vec![sp; 1], finish_at_ms: None })).await.unwrap();
     assert!(r.sim.log().iter().any(|l| l.starts_with("play uris[")), "liked songs play as a list: {:?}", r.sim.log());
     assert!(r.sim.is_playing());
     let s = r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
@@ -713,9 +713,9 @@ async fn liked_songs_and_artists_work_as_music_too() {
     r.until(20 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
 }
 
-fn one_pomo(focus_min: u32, recharge_min: u32, repeat: usize, finish_at_ms: Option<i64>) -> DayPlan {
+fn one_pomo(focus_min: u32, recharge_min: u32, repeat: usize, finish_at_ms: Option<i64>) -> SessionPlan {
     let pomo = pomo("s", ("focus", 30, focus_min), ("recharge", 30, recharge_min), PlayOrder::InOrder);
-    DayPlan { pomos: vec![pomo; repeat], finish_at_ms }
+    SessionPlan { pomos: vec![pomo; repeat], finish_at_ms }
 }
 
 fn two_lists() -> Rig {
@@ -814,7 +814,7 @@ async fn skipping_a_block_during_a_finish_time_fade_fades_again() {
     r.until(4 * 60, |_| r.sim.volume() < Some(70)).await;
 }
 
-/// The pomos of the running day, in order, with their stable numbers.
+/// The pomos of the running session, in order, with their stable numbers.
 fn pomos_of(s: &Snapshot) -> Vec<(String, usize)> {
     let phases = &s.core.session.as_ref().unwrap().phases;
     for pair in phases.chunks(2) {
@@ -830,8 +830,8 @@ async fn pomos_that_have_not_started_can_be_moved_and_removed() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("recharge", true, &a), ("a", true, &a), ("b", true, &a), ("c", true, &a), ("d", true, &a)]);
     let one = |name: &str| pomo(name, (name, 30, 25), ("recharge", 30, 5), PlayOrder::InOrder);
-    let day = DayPlan { pomos: ["a", "b", "c", "d"].map(one).to_vec(), finish_at_ms: None };
-    r.h.send(Command::Start(day)).await.unwrap();
+    let plan = SessionPlan { pomos: ["a", "b", "c", "d"].map(one).to_vec(), finish_at_ms: None };
+    r.h.send(Command::Start(plan)).await.unwrap();
     r.secs(60).await;
     let names = || pomos_of(&r.snap()).into_iter().map(|p| p.0).collect::<String>();
     let entry = |name: &str| pomos_of(&r.snap()).into_iter().find(|p| p.0 == name).unwrap().1;
@@ -870,7 +870,7 @@ async fn pomos_that_have_not_started_can_be_moved_and_removed() {
         assert!(matches!(r.h.send(Command::RemovePomo(gone)).await, Err(EngineError::Invalid(_))));
     }
 
-    // With nothing left after it, the running pomo is the end of the day.
+    // With nothing left after it, the running pomo is the end of the session.
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 3)).await;
     r.h.send(Command::RemovePomo(d)).await.unwrap();
     r.h.send(Command::RemovePomo(entry("c"))).await.unwrap();
@@ -883,7 +883,7 @@ async fn pomos_that_have_not_started_can_be_moved_and_removed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn removing_a_pomo_from_a_day_with_a_set_end_leaves_the_others_as_long_as_they_were() {
+async fn removing_a_pomo_from_a_session_with_a_set_end_leaves_the_others_as_long_as_they_were() {
     let r = two_lists();
     // Two hours of pomos, squeezed into an hour and a half.
     r.h.send(Command::Start(one_pomo(25, 5, 4, Some(T0 + 90 * MIN)))).await.unwrap();
@@ -901,7 +901,7 @@ async fn removing_a_pomo_from_a_day_with_a_set_end_leaves_the_others_as_long_as_
     let length = before.core.session.as_ref().unwrap().phases[6..].iter().map(|p| p.end_ms - p.start_ms).sum::<i64>();
     assert_eq!(ends(&after), ends(&before) - length);
 
-    // The day then ends on the new time.
+    // The session then ends on the new time.
     let s = r.until(100 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
     assert!((ends(&s) - ends(&after)).abs() <= 50);
 }

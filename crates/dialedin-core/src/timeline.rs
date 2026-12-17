@@ -1,4 +1,4 @@
-//! Turning a day into a timeline.
+//! Turning a session's pomos into a timeline.
 //!
 //! Without a finish time each block simply runs for its nominal length from the
 //! moment it starts, so a session drifts a little long (songs are allowed to
@@ -6,7 +6,7 @@
 //! are rescaled every time a block starts, so the drift is absorbed and the
 //! last block ends exactly on the anchor.
 
-use crate::model::{DayPlan, PhaseKind, PlayOrder, Pomo, Source};
+use crate::model::{PhaseKind, PlayOrder, Pomo, SessionPlan, Source};
 use serde::Serialize;
 
 /// Blocks are never squeezed or stretched beyond these factors. Outside this
@@ -16,7 +16,7 @@ pub const SCALE_MAX: f64 = 1.5;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PhaseSpec {
-    /// Which pomo of the day this block belongs to. It stays the same when pomos move.
+    /// Which pomo of the session this block belongs to. It stays the same when pomos move.
     pub entry: usize,
     pub pomo_id: String,
     pub pomo_name: String,
@@ -114,13 +114,13 @@ pub struct Preview {
     pub nominal_ms: i64,
     /// 1.0 unless a finish time rescales the blocks.
     pub scale: f64,
-    /// False when the day cannot be scaled enough to meet the finish time;
+    /// False when the session cannot be scaled enough to meet the finish time;
     /// the session will then stop at the finish time wherever it is.
     pub fits: bool,
 }
 
 /// What the timeline would look like if the plan started at `now_ms`.
-pub fn preview(plan: &DayPlan, now_ms: i64) -> Preview {
+pub fn preview(plan: &SessionPlan, now_ms: i64) -> Preview {
     let phases = expand(&plan.pomos);
     let nominal: Vec<i64> = phases.iter().map(|p| p.nominal_ms).collect();
     let total: i64 = nominal.iter().sum();
@@ -179,8 +179,8 @@ mod tests {
         }
     }
 
-    fn plan(entries: &[(&str, u32, u32, u32)], finish: Option<i64>) -> DayPlan {
-        DayPlan {
+    fn plan(entries: &[(&str, u32, u32, u32)], finish: Option<i64>) -> SessionPlan {
+        SessionPlan {
             pomos: entries.iter().flat_map(|(n, f, r, times)| vec![pomo(n, *f, *r); *times as usize]).collect(),
             finish_at_ms: finish,
         }
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn impossible_fit_is_reported_and_clamped() {
-        // A 3 h day, 1 h available: cannot squeeze below 50%.
+        // A 3 h session, 1 h available: cannot squeeze below 50%.
         let p = plan(&[("metal", 45, 15, 3)], Some(60 * MIN));
         let pv = preview(&p, 0);
         assert!(!pv.fits);

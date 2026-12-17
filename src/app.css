@@ -1,7 +1,7 @@
 /*
   dialedin's look, in one place.
 
-  Two zones share the window. The app's own chrome (days, pomos) uses
+  Two zones share the window. The app's own chrome (sessions, schedules, pomos) uses
   warm near-blacks with bone text. The Spotify zone (browsing, player) sits on Spotify's own canvas color so it reads as their territory.
   Selection is always the same: a gray fill with a thin bone outline.
 
@@ -254,6 +254,100 @@ a {
   margin-top: 8px;
   font-size: 14px;
   line-height: 1.5;
+}
+
+/* The Session page and a schedule's page share one layout: the time at the
+   top, the pomos under it as a bar, a list at the left, buttons at the right,
+   and the end at the bottom right. */
+.board {
+  display: grid;
+  grid-template: auto auto auto 1fr / minmax(0, 1fr) auto;
+  column-gap: 40px;
+  padding-bottom: 40px;
+  container-type: inline-size;
+}
+
+.board > .times,
+.board > .bar,
+.board > .blank {
+  grid-column: 1 / 3;
+}
+
+.board-list {
+  grid-row: 3 / 5;
+  min-height: 180px;
+  margin-top: 26px;
+  overflow-y: auto;
+}
+
+.board-list h2 {
+  font: 500 13px/1 var(--ui);
+  color: var(--ash);
+  margin-bottom: 8px;
+}
+
+.board-side {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-content: flex-start;
+  gap: 8px;
+  margin-top: 26px;
+}
+
+.board-side .field {
+  width: 170px;
+}
+
+.board-end {
+  grid-column: 2;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: 320px;
+  text-align: right;
+}
+
+/* A narrow window, or a large zoom: one column, with the list last. */
+@container (max-width: 560px) {
+  .board-side,
+  .board-end,
+  .board-list {
+    grid-column: 1 / 3;
+  }
+
+  .board-end {
+    justify-self: end;
+    margin-top: 22px;
+  }
+
+  .board-list {
+    grid-row: 5;
+    overflow: visible;
+  }
+}
+
+/* Carrying a pomo or a schedule: whatever takes it is outlined, and the one
+   under the pointer is lit. */
+body[data-carrying],
+body[data-carrying] * {
+  cursor: grabbing !important;
+}
+
+body[data-carrying] [data-dropzone] {
+  outline: 1px dashed rgba(250, 249, 245, 0.4);
+  outline-offset: -6px;
+}
+
+body[data-carrying] button[data-dropzone] {
+  outline-offset: -1px;
+}
+
+body[data-carrying] [data-dropzone][data-over] {
+  outline: 2px solid var(--bone);
+  background-color: rgba(250, 249, 245, 0.05);
 }
 
 /* Spotify zone scaffolding */

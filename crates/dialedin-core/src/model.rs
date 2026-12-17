@@ -2,9 +2,10 @@
 //!
 //! Vocabulary:
 //! - A **Pomo** is a Focus Block plus a Recharge Block, each with its own sound.
-//! - A **Day** is a list of pomos. It refers to them by id, so editing a pomo
-//!   changes every day that uses it.
-//! - A **Session** is a day while it runs (see `engine`).
+//! - A **Schedule** is a saved list of pomos. It refers to them by id, so
+//!   editing a pomo changes every schedule that uses it.
+//! - A **Session** is the pomos that run now: a schedule that was started, or
+//!   pomos put together on the Session page (see `engine`).
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -90,8 +91,8 @@ pub struct Pomo {
 /// A named list of pomos, by id. One pomo may be in it several times.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Day {
-    /// Empty until the day is saved.
+pub struct Schedule {
+    /// Empty until the schedule is saved.
     pub id: String,
     pub name: String,
     #[serde(alias = "entries", deserialize_with = "pomo_ids")]
@@ -121,7 +122,7 @@ fn pomo_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
 
 /// What the person asks the engine to run.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct DayPlan {
+pub struct SessionPlan {
     pub pomos: Vec<Pomo>,
     /// Optional hard finish time (epoch millis). The last block fades out and
     /// the bell rings at this moment.
@@ -144,7 +145,7 @@ pub struct Settings {
     pub presets: Vec<Preset>,
     /// Length of the fade before the final bell, in seconds.
     pub wind_down_secs: u32,
-    /// Ring the bell when the day ends.
+    /// Ring the bell when the session ends.
     pub bell: bool,
     /// How long before a song's end the switch command is sent, in millis.
     pub lead_ms: u32,
@@ -152,7 +153,7 @@ pub struct Settings {
     pub cut_fade_secs: u32,
     /// Try to open the Spotify app in the background when no device is found.
     pub launch_spotify: bool,
-    /// Pause the music when the day ends (after the fade).
+    /// Pause the music when the session ends (after the fade).
     pub pause_at_end: bool,
     pub tutorial_seen: bool,
 }
@@ -176,7 +177,7 @@ impl Default for Settings {
 /// What can be wrong with pomos that are about to run.
 pub fn validate(pomos: &[Pomo]) -> Result<(), String> {
     if pomos.is_empty() {
-        return Err("Add at least one pomo to your day.".into());
+        return Err("Add at least one pomo to your session.".into());
     }
     for p in pomos {
         if p.focus.secs < 60 {

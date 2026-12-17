@@ -6,7 +6,6 @@
 //! keeps the platform code tiny and lets the whole app be tested headless.
 
 use crate::clock::Clock;
-use crate::day;
 use crate::engine::{self, Command, EngineError, EngineEvent, EngineHandle, Snapshot};
 use crate::model::*;
 use crate::spotify::auth::{self, TokenSource, Tokens};
@@ -14,6 +13,7 @@ use crate::spotify::http::HttpSpotify;
 use crate::spotify::sim::Sim;
 use crate::spotify::{ARTIST_ALBUMS_MAX, AlbumRef, RepeatMode, SpotifyApi, SpotifyError, UserProfile};
 use crate::store::{Store, save_tokens_in};
+use crate::timeline;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -139,7 +139,7 @@ fn ok<T: Serialize>(v: T) -> Rpc {
     serde_json::to_value(v).map_err(|e| RpcError::new("error", e.to_string()))
 }
 
-/// How many pomos, and how many days, can be saved.
+/// How many pomos, and how many schedules, can be saved.
 const MAX_SAVED: usize = 10;
 
 /// Save `item` over the one with its id, or at the top of the list if it is new.
@@ -570,47 +570,47 @@ impl App {
                 {
                     let data = &mut self.0.store.lock().unwrap().data;
                     data.pomos.retain(|x| x.id != id);
-                    for day in data.days.iter_mut().chain([&mut data.day]) {
-                        day.pomos.retain(|x| *x != id);
+                    for schedule in data.schedules.iter_mut().chain([&mut data.draft]) {
+                        schedule.pomos.retain(|x| *x != id);
                     }
                 }
                 self.save()?;
                 ok(())
             }
-            "days.list" => ok(self.0.store.lock().unwrap().data.days.clone()),
-            "days.save" => {
-                let mut day: Day = arg(&p, "day")?;
-                if day.name.trim().is_empty() {
-                    return Err(RpcError::invalid("Give the day a name."));
+            "schedules.list" => ok(self.0.store.lock().unwrap().data.schedules.clone()),
+            "schedules.save" => {
+                let mut schedule: Schedule = arg(&p, "schedule")?;
+                if schedule.name.trim().is_empty() {
+                    return Err(RpcError::invalid("Give the schedule a name."));
                 }
-                if day.id.is_empty() {
-                    day.id = crate::util::new_id("day");
+                if schedule.id.is_empty() {
+                    schedule.id = crate::util::new_id("schedule");
                 }
-                keep(&mut self.0.store.lock().unwrap().data.days, day.clone(), |x| &x.id, "days")?;
+                keep(&mut self.0.store.lock().unwrap().data.schedules, schedule.clone(), |x| &x.id, "schedules")?;
                 self.save()?;
-                ok(day)
+                ok(schedule)
             }
-            "days.delete" => {
+            "schedules.delete" => {
                 let id: String = arg(&p, "id")?;
-                self.0.store.lock().unwrap().data.days.retain(|x| x.id != id);
+                self.0.store.lock().unwrap().data.schedules.retain(|x| x.id != id);
                 self.save()?;
                 ok(())
             }
-            "day.get" => ok(self.0.store.lock().unwrap().data.day.clone()),
-            "day.set" => {
-                let day: Day = arg(&p, "day")?;
-                self.0.store.lock().unwrap().data.day = day;
+            "draft.get" => ok(self.0.store.lock().unwrap().data.draft.clone()),
+            "draft.set" => {
+                let draft: Schedule = arg(&p, "draft")?;
+                self.0.store.lock().unwrap().data.draft = draft;
                 self.save()?;
                 ok(())
             }
 
             "session.preview" => {
-                let plan: DayPlan = arg(&p, "plan")?;
+                let plan: SessionPlan = arg(&p, "plan")?;
                 let now = match self.conn().await {
                     Ok((_, _, clock)) => clock.now_ms(),
                     Err(_) => crate::clock::wall_ms(),
                 };
-                ok(day::preview(&plan, now))
+                ok(timeline::preview(&plan, now))
             }
             "session.start" => self.engine_waking_spotify(Command::Start(arg(&p, "plan")?)).await,
             "session.append" => self.engine(Command::Append(arg(&p, "pomos")?)).await,
@@ -803,7 +803,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn days_hold_pomos_by_id_and_ten_of_each_can_be_saved() {
+    async fn schedules_hold_pomos_by_id_and_ten_of_each_can_be_saved() {
         let (app, dir) = app();
         let pomo = |name: &str| json!({ "pomo": { "id": "", "name": name, "focus": { "secs": 1500 }, "recharge": { "secs": 300 } } });
         for i in 0..10 {
@@ -823,22 +823,29 @@ mod tests {
         );
 
         let (a, b) = (pomos[0]["id"].clone(), pomos[1]["id"].clone());
-        assert_eq!(app.rpc("days.save", json!({ "day": { "name": " " } })).await.unwrap_err().code, "invalid");
-        let monday = app.rpc("days.save", json!({ "day": { "name": "Monday", "pomos": [a, b, a] } })).await.unwrap();
-        assert!(monday["id"].as_str().unwrap().starts_with("day_"));
-        app.rpc("day.set", json!({ "day": monday })).await.unwrap();
+        assert_eq!(
+            app.rpc("schedules.save", json!({ "schedule": { "name": " " } })).await.unwrap_err().code,
+            "invalid"
+        );
+        let monday =
+            app.rpc("schedules.save", json!({ "schedule": { "name": "Monday", "pomos": [a, b, a] } })).await.unwrap();
+        assert!(monday["id"].as_str().unwrap().starts_with("schedule_"));
+        app.rpc("draft.set", json!({ "draft": monday })).await.unwrap();
 
-        // A deleted pomo leaves every day, also the one being set up.
+        // A deleted pomo leaves every schedule, also the session being put together.
         app.rpc("pomos.delete", json!({ "id": a })).await.unwrap();
-        assert_eq!(app.rpc("days.list", json!({})).await.unwrap()[0]["pomos"], json!([b]));
-        assert_eq!(app.rpc("day.get", json!({})).await.unwrap()["pomos"], json!([b]));
+        assert_eq!(app.rpc("schedules.list", json!({})).await.unwrap()[0]["pomos"], json!([b]));
+        assert_eq!(app.rpc("draft.get", json!({})).await.unwrap()["pomos"], json!([b]));
 
         for i in 1..10 {
-            app.rpc("days.save", json!({ "day": { "name": format!("d{i}") } })).await.unwrap();
+            app.rpc("schedules.save", json!({ "schedule": { "name": format!("d{i}") } })).await.unwrap();
         }
-        assert_eq!(app.rpc("days.save", json!({ "day": { "name": "Eleventh" } })).await.unwrap_err().code, "invalid");
-        app.rpc("days.delete", json!({ "id": monday["id"] })).await.unwrap();
-        assert_eq!(app.rpc("days.list", json!({})).await.unwrap().as_array().unwrap().len(), 9);
+        assert_eq!(
+            app.rpc("schedules.save", json!({ "schedule": { "name": "Eleventh" } })).await.unwrap_err().code,
+            "invalid"
+        );
+        app.rpc("schedules.delete", json!({ "id": monday["id"] })).await.unwrap();
+        assert_eq!(app.rpc("schedules.list", json!({})).await.unwrap().as_array().unwrap().len(), 9);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

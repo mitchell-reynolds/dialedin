@@ -1,14 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { carrying } from "./lib/carry.svelte";
   import { app, call, init, togglePlay } from "./lib/store.svelte";
+  import Builder from "./components/Builder.svelte";
   import Collection from "./components/Collection.svelte";
   import Connect from "./components/Connect.svelte";
-  import Day from "./components/Day.svelte";
   import HowItWorks from "./components/HowItWorks.svelte";
   import PickBar from "./components/PickBar.svelte";
   import PlayerBar from "./components/PlayerBar.svelte";
   import PomoEditor from "./components/PomoEditor.svelte";
+  import Session from "./components/Session.svelte";
   import SettingsPage from "./components/SettingsPage.svelte";
+  import Shelf from "./components/Shelf.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import Spotify from "./components/Spotify.svelte";
   import Toasts from "./components/Toasts.svelte";
@@ -61,6 +64,10 @@
       <div class="view">
         {#if route.name === "editor" && app.editor}
           <PomoEditor />
+        {:else if route.name === "schedule" && app.open?.schedule.id === route.id}
+          {#key route.id}<Builder setup={app.open} />{/key}
+        {:else if route.name === "schedules" || route.name === "pomos"}
+          <Shelf kind={route.name} />
         {:else if route.name === "spotify"}
           <Spotify />
         {:else if route.name === "liked"}
@@ -74,7 +81,7 @@
         {:else if route.name === "settings"}
           <SettingsPage />
         {:else}
-          <Day />
+          <Session />
         {/if}
       </div>
     </main>
@@ -84,6 +91,9 @@
 
 {#if app.help}<HowItWorks />{/if}
 <Toasts />
+{#if carrying.ref}
+  <div class="carried" style:translate="{carrying.x + 14}px {carrying.y + 10}px" aria-hidden="true">{carrying.ref.name}</div>
+{/if}
 
 <style>
   .boot {
@@ -111,6 +121,24 @@
   .view {
     flex: 1;
     min-height: 0;
+  }
+  .carried {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 60;
+    pointer-events: none;
+    max-width: 240px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    background: var(--select);
+    outline: 1px solid rgba(250, 249, 245, 0.7);
+    outline-offset: -1px;
+    color: var(--bone);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
   }
   .notice {
     display: flex;
