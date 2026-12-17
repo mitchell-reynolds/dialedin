@@ -10,7 +10,7 @@ use dialedin_core::engine::{
 use dialedin_core::landing::Tolerance;
 use dialedin_core::model::*;
 use dialedin_core::spotify::sim::Sim;
-use dialedin_core::spotify::{RepeatMode, SpotifyApi};
+use dialedin_core::spotify::{RepeatMode, SpotifyApi, SpotifyError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -904,4 +904,348 @@ async fn removing_a_pomo_from_a_session_with_a_set_end_leaves_the_others_as_long
     // The session then ends on the new time.
     let s = r.until(100 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
     assert!((ends(&s) - ends(&after)).abs() <= 50);
+}
+
+// ------------------------------------------------------------------
+// Devices
+// ------------------------------------------------------------------
+
+const MAC: &str = "sim-mac";
+const SPEAKER: &str = "sim-speaker";
+
+fn play(list: &str) -> Command {
+    Command::PlaySource { source: src(list, 30), order: None, track_uri: None }
+}
+
+/// The device the app shows the music on.
+fn on(s: &Snapshot) -> Option<&str> {
+    s.core.playback.as_ref().map(|p| p.device.id.as_str())
+}
+
+/// How many times Spotify was asked to move the music.
+fn moves(r: &Rig) -> usize {
+    r.sim.log().iter().filter(|l| l.starts_with("transfer")).count()
+}
+
+fn toasts(events: &mut tokio::sync::broadcast::Receiver<EngineEvent>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        if let EngineEvent::Toast { message, .. } = e {
+            out.push(message);
+        }
+    }
+    out
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_moved_to_another_device_plays_on_there() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    let s = r.until(5, |s| on(s) == Some(SPEAKER) && s.core.moving_to.is_none()).await;
+    assert_eq!(s.core.chosen_device.as_deref(), Some(SPEAKER));
+    assert!(r.sim.is_playing());
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
+    // Picking the device the music is on asks Spotify for nothing.
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(12).await;
+    assert_eq!(moves(&r), 1);
+    assert_eq!(toasts(&mut events), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_move_spotify_loses_is_asked_for_a_second_time() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    // A device that woke up a moment ago takes the request and does nothing.
+    r.sim.lose_moves(1);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(3).await;
+    let s = r.snap();
+    assert_eq!((on(&s), s.core.moving_to.as_deref()), (Some(MAC), Some(SPEAKER)), "on its way");
+    r.until(10, |s| on(s) == Some(SPEAKER) && s.core.moving_to.is_none()).await;
+    assert_eq!(moves(&r), 2);
+    assert!(r.sim.is_playing());
+    assert_eq!(toasts(&mut events), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_move_that_never_happens_is_reported_once() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    r.sim.lose_moves(9);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(60).await;
+    let s = r.snap();
+    assert_eq!((on(&s), s.core.moving_to.as_deref(), s.core.chosen_device.as_deref()), (Some(MAC), None, None));
+    assert_eq!(moves(&r), 2, "asked twice and then left alone");
+    assert!(r.sim.is_playing());
+    assert_eq!(
+        toasts(&mut events),
+        ["Spotify did not move the music to Studio Monitor. It is still playing on This Mac."]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_device_picked_while_nothing_plays_gets_the_next_music() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.secs(1).await;
+    // With nothing to move, Spotify can leave the device as it is.
+    r.sim.lose_moves(1);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(20).await;
+    let s = r.snap();
+    assert_eq!(
+        (on(&s), s.core.moving_to.as_deref(), s.core.chosen_device.as_deref()),
+        (Some(MAC), None, Some(SPEAKER))
+    );
+    assert_eq!(moves(&r), 1, "nothing was playing, so nothing is asked twice");
+    r.h.send(play("focus")).await.unwrap();
+    r.until(5, |s| on(s) == Some(SPEAKER)).await;
+    assert!(r.sim.is_playing());
+    assert_eq!(toasts(&mut events), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_no_device_active_the_one_picked_plays_before_this_computer() {
+    let r = two_lists();
+    r.h.send(Command::Here(vec![Sim::COMPUTER.into()])).await.unwrap();
+    r.sim.close_app();
+    r.secs(20).await;
+    assert_eq!(on(&r.snap()), None);
+    r.sim.lose_moves(1);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.sim.open_app_in(0);
+    r.secs(20).await;
+    let s = r.snap();
+    assert_eq!(s.core.here_device.as_deref(), Some(MAC));
+    assert_eq!((on(&s), s.core.chosen_device.as_deref()), (None, Some(SPEAKER)));
+    r.h.send(play("focus")).await.unwrap();
+    r.until(5, |s| on(s) == Some(SPEAKER)).await;
+
+    // Without a pick it is this computer.
+    let r = two_lists();
+    r.sim.close_app();
+    r.secs(20).await;
+    r.sim.open_app_in(0);
+    r.h.send(play("focus")).await.unwrap();
+    r.until(5, |s| on(s) == Some(MAC)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_moved_from_spotify_itself_ends_the_pick() {
+    let r = two_lists();
+    r.h.send(play("focus")).await.unwrap();
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.until(5, |s| on(s) == Some(SPEAKER) && s.core.chosen_device.as_deref() == Some(SPEAKER)).await;
+    // The person moves it back in the Spotify app.
+    r.sim.transfer(MAC, true).await.unwrap();
+    let s = r.until(15, |s| on(s) == Some(MAC)).await;
+    assert_eq!(s.core.chosen_device, None);
+    r.h.send(Command::Pause).await.unwrap();
+    r.h.send(Command::Resume).await.unwrap();
+    r.secs(10).await;
+    assert_eq!(r.sim.active_device().as_deref(), Some(MAC), "the music stays where the person put it");
+    assert!(r.sim.is_playing());
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_waiting_for_a_device_starts_on_the_one_that_is_picked() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 10, 1, None))).await.unwrap();
+    // Spotify is closed when the recharge block begins.
+    r.until(30 * 60, |_| r.elapsed() >= 24 * MIN + 20_000).await;
+    r.sim.drop_devices();
+    let s = r.until(60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    let began = s.core.session.as_ref().unwrap().phases[1].start_ms;
+    assert!(!r.sim.is_playing());
+    // It is opened again and picked in the device menu, before dialedin's
+    // next try at starting the music on its own.
+    r.sim.open_app_in(0);
+    r.h.send(Command::Devices).await.unwrap();
+    r.h.send(Command::Transfer(MAC.into())).await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(r.clock.now_ms() < began + 5_000);
+    assert!(r.sim.is_playing(), "the block's music starts as the device is picked");
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:recharge"));
+    assert_eq!(r.sim.active_device().as_deref(), Some(MAC));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fade_stays_with_the_device_it_began_on() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 10, 1, None))).await.unwrap();
+    r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    // The day is fading out on the Mac (70) when the music moves to the speaker (45).
+    r.until(10 * 60, |_| r.sim.volume_of(MAC) < Some(60)).await;
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(5).await;
+    assert_eq!(r.sim.volume_of(MAC), Some(70), "the Mac gets its volume back");
+    let faded = r.sim.volume_of(SPEAKER);
+    assert!(faded < Some(45) && faded >= Some(20), "the speaker fades from its own volume: {faded:?}");
+    r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.status == SessionStatus::Done)).await;
+    assert_eq!((r.sim.volume_of(MAC), r.sim.volume_of(SPEAKER)), (Some(70), Some(45)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_device_list_says_which_one_is_this_computer_and_is_read_on_request() {
+    let r = two_lists();
+    r.secs(1).await;
+    assert_eq!(r.snap().core.here_device, None, "not known until the computer's name is");
+    r.h.send(Command::Here(vec!["this-mac".into(), "Some Other Name".into()])).await.unwrap();
+    r.secs(1).await;
+    assert_eq!(r.snap().core.here_device.as_deref(), Some(MAC));
+
+    // The device menu asks for the list while it is open.
+    r.sim.close_app();
+    r.h.send(Command::Devices).await.unwrap();
+    tokio::task::yield_now().await;
+    let ids = |s: &Snapshot| s.core.devices.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+    assert_eq!((ids(&r.snap()), r.snap().core.here_device.clone()), (vec![SPEAKER.to_string()], None));
+    r.sim.open_app_in(0);
+    r.h.send(Command::Devices).await.unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(ids(&r.snap()), [MAC, SPEAKER]);
+
+    // A device Spotify keeps to itself is not asked for.
+    r.sim.restrict(SPEAKER);
+    r.h.send(Command::Devices).await.unwrap();
+    let err = r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap_err();
+    assert_eq!(err, EngineError::Invalid("Spotify does not let other apps play on Studio Monitor.".into()));
+    assert_eq!(moves(&r), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_that_went_quiet_on_its_way_is_asked_for_again() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    // The device it played on stops, and the other one never starts.
+    r.sim.lose_moves(1);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.sim.pause().await.unwrap();
+    r.until(10, |s| on(s) == Some(SPEAKER) && s.core.moving_to.is_none()).await;
+    assert!(r.sim.is_playing());
+    assert_eq!(toasts(&mut events), Vec::<String>::new());
+
+    // When the second request is lost as well, nothing is said to be playing.
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    r.sim.lose_moves(9);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.sim.pause().await.unwrap();
+    r.secs(60).await;
+    assert_eq!(moves(&r), 2);
+    assert_eq!(toasts(&mut events), ["Spotify did not move the music to Studio Monitor."]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_during_a_move_leaves_nothing_to_ask_for_again() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    r.sim.lose_moves(9);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(1).await;
+    r.h.send(Command::Pause).await.unwrap();
+    r.secs(30).await;
+    let s = r.snap();
+    assert_eq!(
+        (on(&s), s.core.moving_to.as_deref(), s.core.chosen_device.as_deref()),
+        (Some(MAC), None, Some(SPEAKER))
+    );
+    assert_eq!(moves(&r), 1);
+    assert_eq!(toasts(&mut events), Vec::<String>::new());
+    // The speaker is still the device picked: play starts there.
+    r.h.send(Command::Resume).await.unwrap();
+    r.until(5, |s| on(s) == Some(SPEAKER)).await;
+    assert!(r.sim.is_playing());
+}
+
+#[tokio::test(start_paused = true)]
+async fn picking_the_device_the_music_is_still_on_calls_a_move_back() {
+    let r = two_lists();
+    let mut events = r.h.subscribe();
+    r.h.send(play("focus")).await.unwrap();
+    r.secs(2).await;
+    r.sim.lose_moves(1);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(1).await;
+    r.h.send(Command::Transfer(MAC.into())).await.unwrap();
+    r.secs(30).await;
+    let s = r.snap();
+    assert_eq!((on(&s), s.core.moving_to.as_deref(), s.core.chosen_device.as_deref()), (Some(MAC), None, Some(MAC)));
+    let asked: Vec<String> = r.sim.log().into_iter().filter(|l| l.starts_with("transfer")).collect();
+    assert_eq!(asked, ["transfer sim-speaker", "transfer sim-mac"]);
+    assert!(r.sim.is_playing());
+    assert_eq!(toasts(&mut events), Vec::<String>::new());
+}
+
+fn playing_now(s: &Snapshot) -> bool {
+    s.core.playback.as_ref().is_some_and(|p| p.is_playing)
+}
+
+/// The speaker is picked while nothing plays, so the music is still on the Mac.
+async fn speaker_picked(r: &Rig) {
+    r.secs(1).await;
+    r.sim.lose_moves(1);
+    r.h.send(Command::Transfer(SPEAKER.into())).await.unwrap();
+    r.secs(10).await;
+    let s = r.snap();
+    assert_eq!((on(&s), s.core.chosen_device.as_deref()), (Some(MAC), Some(SPEAKER)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picked_device_that_is_gone_gives_way_to_the_one_spotify_is_on() {
+    // Switched off, and no longer in the list.
+    let r = two_lists();
+    speaker_picked(&r).await;
+    r.sim.unplug(SPEAKER);
+    r.h.send(play("focus")).await.unwrap();
+    let s = r.until(5, |s| on(s) == Some(MAC) && playing_now(s)).await;
+    assert_eq!(s.core.chosen_device, None);
+    assert!(r.sim.is_playing());
+
+    // In the list, and "not found" when it is asked to play.
+    let r = two_lists();
+    speaker_picked(&r).await;
+    r.sim.jam(SPEAKER, SpotifyError::NoDevice);
+    r.h.send(play("focus")).await.unwrap();
+    let s = r.until(5, |s| on(s) == Some(MAC) && playing_now(s)).await;
+    assert_eq!(s.core.chosen_device, None);
+    assert!(r.sim.is_playing());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picked_device_that_will_not_play_gets_one_try() {
+    let r = two_lists();
+    speaker_picked(&r).await;
+    r.sim.jam(SPEAKER, SpotifyError::Api { status: 502, message: "Bad gateway.".into() });
+    assert!(r.h.send(play("focus")).await.is_err());
+    r.secs(1).await;
+    assert_eq!(r.snap().core.chosen_device, None);
+    // The next try plays where Spotify is.
+    r.h.send(play("focus")).await.unwrap();
+    r.until(5, |s| on(s) == Some(MAC) && playing_now(s)).await;
+    assert!(r.sim.is_playing());
+
+    // An outage says nothing about the device: it stays picked.
+    let r = two_lists();
+    speaker_picked(&r).await;
+    r.sim.fail_next(1);
+    assert!(r.h.send(play("focus")).await.is_err());
+    r.h.send(play("focus")).await.unwrap();
+    r.until(5, |s| on(s) == Some(SPEAKER)).await;
+    assert!(r.sim.is_playing());
 }

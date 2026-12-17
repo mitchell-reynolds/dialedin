@@ -81,6 +81,8 @@ The last block ignores song boundaries. Its end is a time. The volume goes down 
 ### Things that go wrong
 
 - **No device**: starting a session opens the Spotify app in the background, waits for it to register, & retries.
+- **Music that does not move**: Spotify accepts a request to move the music to another device & sometimes does nothing, most often for a device that woke up a moment ago. The engine looks at where the music is, asks a second time after 5 s, & says so if it still has not moved. The device picked in dialedin is named in the next play request for as long as the music is not on it; moving the music from Spotify itself ends that.
+- **A device Spotify does not list**: the Web API lists only devices with a live Spotify session, so a Cast speaker nobody is playing on cannot be found or woken from here. This Mac is the exception: its own Spotify app can be started, so the device menu always offers it.
 - **Network or API failure at a boundary**: the block retries every 5 s; the session is never dropped.
 - **Paused, here or from outside the app**: only the music stops. The timer keeps going, & the next block still starts its music.
 - **The laptop sleeps**: all timing reads the wall clock, so an ending time is still right after waking.
@@ -94,6 +96,7 @@ The last block ignores song boundaries. Its end is a time. The volume goes down 
 - `cargo test -p dialedin-core`: the session tests run whole sessions on a paused tokio clock & assert every block boundary: landing songs, skips, long pieces, ending times, pauses, moved & deleted pomos, the focus lock, outages at a boundary, the fade & bell ordering.
 - The HTTP layer is tested on recorded-shape JSON: the `item` vs `track` rename, null entries, missing fields, error mapping. PKCE is checked against the RFC 7636 test vector.
 - `npm run e2e`: the real UI in Chrome against the real engine & the simulator at 60x to 120x speed, start to bell.
+- `npm run e2e:devices`: the device menu at real speed, with the simulated Spotify app on the Mac closed, starting, & open.
 
 What the simulator cannot prove is Spotify's real-world latency & quirks. Those need a real account; see the README for status.
 

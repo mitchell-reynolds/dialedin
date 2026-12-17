@@ -15,7 +15,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use dialedin_core::app::{App, AppOptions, launch_spotify_app, open_in_browser};
+use dialedin_core::app::{App, AppOptions, computer_names, launch_spotify_app, open_in_browser};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -73,6 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         data_dir,
         open_url: Arc::new(open_in_browser),
         launch_spotify: Arc::new(launch_spotify_app),
+        computer_names: computer_names(),
         platform: "browser".into(),
     });
     match flag(&args, "--demo").and_then(|r| r.parse::<f64>().ok()) {

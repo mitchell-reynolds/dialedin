@@ -53,6 +53,9 @@ A Spotify app in development mode works for its owner plus up to four more peopl
 | The browser never opens | Use **Copy the sign-in link** on the connect screen & paste it into a browser on the same Mac. |
 | "Spotify Premium is required to control playback" | The account that signed in is not Premium. |
 | "No Spotify device is available" | Open Spotify on this Mac or another device. dialedin's **Open Spotify** button starts it in the background. |
+| A speaker or speaker group is missing from the device menu | Spotify tells other apps only about the devices it is connected to right now. A Google Cast speaker or speaker group is on the list while Spotify is connected to it & drops off some time after the music stops. Start the music on the speaker from the Spotify app, & it shows up in dialedin's menu within a few seconds. |
+| The music is on a speaker & should be on this Mac | Pick **This Mac** in the device menu. It is always there: if the Spotify app is closed, dialedin starts it in the background first, which takes a few seconds. |
+| "Spotify is open on this computer but does not show up as a device" | The Spotify app on this Mac is signed out, or signed in to another account than the one dialedin uses. |
 | A playlist shows no songs | Spotify shares song lists only for playlists you own. It still plays & still works in a pomo. |
 | Port 8888 is busy | dialedin falls back to a free port automatically. Spotify accepts any port on `127.0.0.1` for PKCE sign-ins as long as the path is `/callback`. |
 | Everything stops after about an hour | It should not: tokens refresh on their own. If it does, disconnect & connect again, & please open an issue. |

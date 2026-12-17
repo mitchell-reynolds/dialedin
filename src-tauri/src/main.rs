@@ -9,7 +9,7 @@
 mod bell;
 mod tray;
 
-use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, launch_spotify_app, open_in_browser};
+use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, computer_names, launch_spotify_app, open_in_browser};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::broadcast::error::RecvError;
@@ -51,6 +51,7 @@ fn main() {
                 data_dir,
                 open_url: Arc::new(open_in_browser),
                 launch_spotify: Arc::new(launch_spotify_app),
+                computer_names: computer_names(),
                 platform: std::env::consts::OS.to_string(),
             });
             app.manage(core.clone());
