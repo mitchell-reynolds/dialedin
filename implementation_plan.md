@@ -1,5 +1,53 @@
 # dialedin 1.0.0: save points and plan
 
+## Save point 2026-12-17, devices and the Spotify page
+
+On branch `claude/inspiring-planck-42hab9`, in one pull request, on top of Session and Schedules. Nothing is running.
+
+### What you tested, and what it was
+
+- The bar at the bottom is not Spotify's web player. It is a remote control: Spotify itself plays, on the Mac (dialedin starts its app hidden) or on a speaker. There is no Web Playback SDK in the code.
+- Why the Mac was missing from the list: Spotify only lists devices it has a live session with. The music was on the Google Home group, so nothing had started the Spotify app on the Mac, and a closed app is not a device.
+
+### Built
+
+- **This Mac is always in the device menu.** With its Spotify app closed, one click starts the app in the background, waits until Spotify lists it (25 s at most) and moves the music there. dialedin knows which device is this Mac by the computer's name. If Spotify lists it under another name, it is the one computer that shows up after the app was started.
+- **A move is checked.** Spotify sometimes accepts a move and does nothing, mostly for a device that woke up a moment ago. The engine looks where the music is, asks once more after 5 s, and says so in one line if it still has not moved.
+- **The device you pick stays picked.** While the music is not on it, the next thing that plays is started there. Moving the music from Spotify itself ends that. A picked device that will not play gets one try.
+- **The list stays fresh.** It is read again every 3 s while the menu is open.
+- **What cannot be built:** finding or waking a speaker that Spotify does not list. The menu says how to get one listed: start the music on it from the Spotify app.
+
+### Checked
+
+- Pass: `cargo fmt`, `cargo clippy -D warnings`, `cargo test -p dialedin-core` (58 unit tests, 43 session tests, 14 of them on devices), `npm run check`, `npm run build`, `npm run e2e`, the new `npm run e2e:devices` (also in CI now), `cargo check` of the Mac shell on Linux.
+- Each new rule was broken on purpose once, to see its test fail: 14 of 14 did.
+- **Not run: anything on a Mac or against real Spotify.** The commands that find and start the Spotify app (`pgrep`, `open`, `scutil`) only run on a Mac.
+
+### To try on the Mac
+
+1. Music on the Google Home group, Spotify quit on the Mac. Open the device menu and click This Mac. Expected: "Starting Spotify", then the music is on the Mac within some seconds, and no Spotify window comes to the front.
+2. The same with Spotify open on the Mac. Expected: the row shows the Mac's name and moves at once.
+3. From the Mac back to the group while the group is in the list.
+4. With the menu open, start music on a speaker from the phone. Expected: the speaker shows up within a few seconds.
+
+### Research: the Spotify page
+
+In [docs/SPOTIFY_PAGE.md](docs/SPOTIFY_PAGE.md). Nothing of it is built. In short:
+
+- Nobody browses Spotify through the web player. It only makes sound; every app builds its pages from the Web API, as dialedin does.
+- A copy of the Spotify app is not possible (the home feed is not in the API) and not allowed from 7 Jan 2027 (the policy forbids look-alikes). Borrow the structure, keep dialedin's look.
+- Search is music only already. Missing: your own library in the results, a filter per type, a top result, more than 10.
+- Spotify's own playlists are left out of the library list and search by Spotify. A new layout does not bring them back. They are reported to play by link, so: paste a link, keep it on a shelf.
+
+### Decisions waiting on you
+
+1. Which steps of "Suggested order" in the research file to build. Recommended first: paste a link, and the Made by Spotify shelf.
+2. Before that, one test on the Mac: does a Spotify-made playlist play when started by its link from dialedin's key? Everything in step 1 rests on it.
+
+### Found on the way
+
+- The old e2e drag failure was not the pointer moving. In `PomoBar.svelte`, the 160 ms hold timer picks the pomo up a second time when a fast drag has already picked it up, and that resets the drag. By hand it shows when you flick a pomo and then hold still. The test hides it with one more pointer move. A one-line fix; suggested as its own task.
+
 ## Save point 2026-12-17, Session and Schedules
 
 On branch `claude/wonderful-edison-zk9l8x`, in one pull request. Nothing is running.
