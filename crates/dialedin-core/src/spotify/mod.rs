@@ -81,6 +81,31 @@ pub struct Device {
     pub is_restricted: bool,
 }
 
+impl Device {
+    pub fn is_computer(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("computer")
+    }
+
+    /// The same device as `other`. Spotify can give a device another id when
+    /// it starts to play, so the name and the kind count too.
+    pub fn is(&self, other: &Device) -> bool {
+        self.id == other.id || (self.name == other.name && self.kind.eq_ignore_ascii_case(&other.kind))
+    }
+}
+
+/// A name down to its letters and digits: "Ana's MacBook Pro" and
+/// "Anas-MacBook-Pro" are one name.
+pub fn plain_name(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The Spotify app of the computer dialedin runs on, if it is among `devices`.
+/// Spotify lists the app under the computer's name; `names` are the names the
+/// computer goes by, as `plain_name` gives them.
+pub fn device_here<'a>(devices: &'a [Device], names: &[String]) -> Option<&'a Device> {
+    devices.iter().find(|d| d.is_computer() && names.contains(&plain_name(&d.name)))
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RepeatMode {
@@ -288,4 +313,42 @@ pub trait SpotifyApi: Send + Sync {
 /// `spotify:track:abc` -> `abc`.
 pub fn id_of(uri: &str) -> &str {
     uri.rsplit(':').next().unwrap_or(uri)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(id: &str, name: &str, kind: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: name.into(),
+            kind: kind.into(),
+            is_active: false,
+            volume_percent: None,
+            supports_volume: true,
+            is_restricted: false,
+        }
+    }
+
+    #[test]
+    fn this_computer_is_found_by_its_name_however_it_is_written() {
+        let devices = [
+            device("a", "Kitchen", "Speaker"),
+            device("b", "Ana\u{2019}s MacBook Pro", "Computer"),
+            device("c", "Studio iMac", "computer"),
+            // A speaker that happens to share the name is not the computer.
+            device("d", "anas-macbook-pro", "CastAudio"),
+        ];
+        let names = |list: &[&str]| list.iter().map(|n| plain_name(n)).collect::<Vec<_>>();
+        let here = |list: &[&str]| device_here(&devices, &names(list)).map(|d| d.id.as_str());
+        assert_eq!(plain_name("Ana's MacBook Pro"), "anasmacbookpro");
+        assert_eq!(here(&["Ana's MacBook Pro"]), Some("b"));
+        assert_eq!(here(&["Anas-MacBook-Pro"]), Some("b"));
+        assert_eq!(here(&["studio imac", "Anas-MacBook-Pro"]), Some("b"), "the first one listed");
+        assert_eq!(here(&["Kitchen"]), None);
+        assert_eq!(here(&[]), None);
+        assert!(devices[1].is(&device("other-id", "Ana\u{2019}s MacBook Pro", "COMPUTER")));
+        assert!(!devices[1].is(&devices[2]));
+    }
 }

@@ -52,6 +52,25 @@ struct State {
     fail_next: u32,
     shuffle_locked: bool,
     lists_broken: bool,
+    /// When the Spotify app on the Mac shows up among the devices.
+    app_opens_at_ms: Option<i64>,
+    /// How many requests to move the music are accepted and then not done.
+    moves_lost: u32,
+    /// A device that plays nothing it is asked to, and what it answers.
+    jammed: Option<(String, SpotifyError)>,
+}
+
+/// The Spotify app on the computer the demo runs on.
+fn mac(active: bool) -> Device {
+    Device {
+        id: "sim-mac".into(),
+        name: Sim::COMPUTER.into(),
+        kind: "Computer".into(),
+        is_active: active,
+        volume_percent: Some(70),
+        supports_volume: true,
+        is_restricted: false,
+    }
 }
 
 pub struct Sim {
@@ -60,7 +79,10 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// A simulated account with a small fictional library and one device.
+    /// What the computer of the simulated account is called.
+    pub const COMPUTER: &str = "This Mac";
+
+    /// A simulated account with a small fictional library and two devices.
     pub fn new(clock: Clock, seed: u64) -> Self {
         let mut rng = Rng::new(seed);
         let lib = build_library(&mut rng);
@@ -75,15 +97,7 @@ impl Sim {
                 liked: lib.liked,
                 by_uri: lib.by_uri,
                 devices: vec![
-                    Device {
-                        id: "sim-mac".into(),
-                        name: "This Mac".into(),
-                        kind: "Computer".into(),
-                        is_active: true,
-                        volume_percent: Some(70),
-                        supports_volume: true,
-                        is_restricted: false,
-                    },
+                    mac(true),
                     Device {
                         id: "sim-speaker".into(),
                         name: "Studio Monitor".into(),
@@ -111,6 +125,9 @@ impl Sim {
                 fail_next: 0,
                 shuffle_locked: false,
                 lists_broken: false,
+                app_opens_at_ms: None,
+                moves_lost: 0,
+                jammed: None,
             }),
         }
     }
@@ -213,16 +230,63 @@ impl Sim {
     pub fn wake_device(&self) {
         let mut st = self.st.lock().unwrap();
         st.at_ms = self.clock.now_ms();
-        st.devices = vec![Device {
-            id: "sim-mac".into(),
-            name: "This Mac".into(),
-            kind: "Computer".into(),
-            is_active: true,
-            volume_percent: Some(70),
-            supports_volume: true,
-            is_restricted: false,
-        }];
+        st.devices = vec![mac(true)];
         st.playing = st.current.is_some();
+    }
+
+    /// The Spotify app on the Mac is quit.
+    pub fn close_app(&self) {
+        self.unplug("sim-mac");
+        self.st.lock().unwrap().app_opens_at_ms = None;
+    }
+
+    /// A device is switched off and leaves the list. Music that played on it
+    /// stops; on another device it plays on.
+    pub fn unplug(&self, device_id: &str) {
+        let mut st = self.st.lock().unwrap();
+        st.settle(self.clock.now_ms());
+        if st.devices.iter().any(|d| d.id == device_id && d.is_active) {
+            st.playing = false;
+        }
+        st.devices.retain(|d| d.id != device_id);
+    }
+
+    /// A device stays in the list and turns down whatever it is asked to play
+    /// with `error`, the way a speaker that lost its connection does.
+    pub fn jam(&self, device_id: &str, error: SpotifyError) {
+        self.st.lock().unwrap().jammed = Some((device_id.to_string(), error));
+    }
+
+    /// The Spotify app on the Mac is started. It shows up among the devices
+    /// `ms` from now, not playing anything.
+    pub fn open_app_in(&self, ms: i64) {
+        self.st.lock().unwrap().app_opens_at_ms = Some(self.clock.now_ms() + ms);
+    }
+
+    pub fn app_is_open(&self) -> bool {
+        self.st.lock().unwrap().devices.iter().any(|d| d.id == "sim-mac")
+    }
+
+    /// Accept the next `n` requests to move the music and do nothing, the way
+    /// a device that woke up a moment ago can.
+    pub fn lose_moves(&self, n: u32) {
+        self.st.lock().unwrap().moves_lost = n;
+    }
+
+    /// The device the music is on.
+    pub fn active_device(&self) -> Option<String> {
+        self.st.lock().unwrap().devices.iter().find(|d| d.is_active).map(|d| d.id.clone())
+    }
+
+    pub fn volume_of(&self, device_id: &str) -> Option<u8> {
+        self.st.lock().unwrap().devices.iter().find(|d| d.id == device_id).and_then(|d| d.volume_percent)
+    }
+
+    /// Make a device one that other apps cannot control.
+    pub fn restrict(&self, device_id: &str) {
+        for d in self.st.lock().unwrap().devices.iter_mut().filter(|d| d.id == device_id) {
+            d.is_restricted = true;
+        }
     }
 
     pub fn current_uri(&self) -> Option<String> {
@@ -254,6 +318,12 @@ impl Sim {
             return Err(SpotifyError::Network("simulated outage".into()));
         }
         st.settle(now);
+        if st.app_opens_at_ms.is_some_and(|at| now >= at) {
+            st.app_opens_at_ms = None;
+            if !st.devices.iter().any(|d| d.id == "sim-mac") {
+                st.devices.insert(0, mac(false));
+            }
+        }
         if !name.is_empty() {
             st.log.push(name.to_string());
         }
@@ -319,9 +389,11 @@ impl State {
         self.active().ok_or(SpotifyError::NoDevice)
     }
 
+    /// Spotify answers "Device not found" for a device that is not listed,
+    /// which is `NoDevice` here (see `http::map_error`).
     fn activate(&mut self, id: &str) -> Result<()> {
         if !self.devices.iter().any(|d| d.id == id) {
-            return Err(SpotifyError::NotFound);
+            return Err(SpotifyError::NoDevice);
         }
         for d in &mut self.devices {
             d.is_active = d.id == id;
@@ -429,6 +501,13 @@ impl SpotifyApi for Sim {
             if !st.premium {
                 return Err(SpotifyError::PremiumRequired);
             }
+            if !st.devices.iter().any(|d| d.id == device_id) {
+                return Err(SpotifyError::NoDevice);
+            }
+            if st.moves_lost > 0 {
+                st.moves_lost -= 1;
+                return Ok(());
+            }
             st.activate(device_id)?;
             if play && st.current.is_some() {
                 st.playing = true;
@@ -448,6 +527,9 @@ impl SpotifyApi for Sim {
                 return Err(SpotifyError::PremiumRequired);
             }
             if let Some(id) = &req.device_id {
+                if let Some((_, error)) = st.jammed.as_ref().filter(|(jammed, _)| jammed == id) {
+                    return Err(error.clone());
+                }
                 st.activate(id)?;
             }
             st.require_player()?;

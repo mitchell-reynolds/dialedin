@@ -49,10 +49,21 @@ const LOOK_AGAIN_MS: i64 = 3_000;
 /// and its order has to show in Spotify's queue within `SETTLE_MS`.
 const HEAR_AFTER_MS: i64 = 1_500;
 const SETTLE_MS: i64 = 5_000;
+/// Music that was sent to another device has to show up there within this
+/// long. If it does not, Spotify is asked once more, and it gets as long again.
+const MOVE_WAIT_MS: i64 = 5_000;
+/// After a request Spotify turned down for a reason that passes (a device that
+/// just woke up is "not found" for a moment), the second one comes this soon.
+const MOVE_AGAIN_MS: i64 = 1_500;
 
 #[derive(Debug, Clone)]
 pub enum Command {
     Refresh,
+    /// Read the list of devices again: the device menu is open.
+    Devices,
+    /// What this computer is called. Its own Spotify app is listed under one
+    /// of these names.
+    Here(Vec<String>),
     SetVisible(bool),
     UpdateSettings(Settings),
     PlaySource {
@@ -216,6 +227,12 @@ pub struct SnapshotCore {
     /// The next songs, at most `landing::VIEW` of them, in the order they will play.
     pub upcoming: Vec<Track>,
     pub devices: Vec<Device>,
+    /// Which of `devices` is the Spotify app on this computer, by id.
+    pub here_device: Option<String>,
+    /// The device picked in dialedin, by id: what plays next plays there.
+    pub chosen_device: Option<String>,
+    /// The device the music is on its way to, by id.
+    pub moving_to: Option<String>,
     pub session: Option<SessionView>,
     pub notice: Option<Notice>,
 }
@@ -371,6 +388,19 @@ enum Handover {
     Playlist,
 }
 
+/// Spotify was asked to move the music to another device and has not shown
+/// it there yet.
+#[derive(Clone, Debug)]
+struct Moving {
+    to: Device,
+    /// Music was playing: it has to be heard on the other device.
+    playing: bool,
+    /// When Spotify is asked again, or the move is given up.
+    until_ms: i64,
+    /// It has been asked a second time.
+    again: bool,
+}
+
 pub struct Engine {
     api: Arc<dyn SpotifyApi>,
     clock: Clock,
@@ -396,6 +426,13 @@ pub struct Engine {
     handover_tried: Option<String>,
     queue_again_at_ms: Option<i64>,
     devices: Vec<Device>,
+    /// The names this computer goes by, as `plain_name` gives them.
+    here: Vec<String>,
+    /// The device picked in dialedin, by id. Music that is not on it goes
+    /// there when it is next started. Forgotten once the music is moved
+    /// somewhere else from Spotify itself.
+    chosen: Option<String>,
+    moving: Option<Moving>,
     notice: Option<Notice>,
     visible: bool,
     next_sync_ms: i64,
@@ -434,6 +471,9 @@ pub fn spawn(api: Arc<dyn SpotifyApi>, clock: Clock, settings: Settings) -> Engi
         handover_tried: None,
         queue_again_at_ms: None,
         devices: Vec::new(),
+        here: Vec::new(),
+        chosen: None,
+        moving: None,
         notice: None,
         visible: true,
         next_sync_ms: 0,
@@ -566,6 +606,7 @@ impl Engine {
         }
         let prev_uri = self.current_uri();
         let prev_progress = self.playback.as_ref().map(|p| p.progress_ms);
+        let prev_device = self.device_id();
         match self.api.playback().await {
             Ok(pb) => {
                 let now = self.clock.now_ms();
@@ -573,6 +614,9 @@ impl Engine {
                     p.fetched_at_ms = now;
                     p
                 });
+                if self.device_id() != prev_device {
+                    self.device_changed();
+                }
                 let uri = self.current_uri();
                 let restarted = uri.is_some()
                     && uri == prev_uri
@@ -609,14 +653,76 @@ impl Engine {
         if self.sent.as_ref().is_some_and(|s| s.heard && (s.seen || now >= s.at_ms + SETTLE_MS)) {
             self.sent = None;
         }
-        if (self.playback.is_none() && now - self.devices_at_ms > 15_000) || now - self.devices_at_ms > 60_000 {
-            self.devices_at_ms = now;
-            match self.api.devices().await {
-                Ok(d) => self.devices = d,
-                Err(e) => self.problem(e),
+        let age = now - self.devices_at_ms;
+        if self.moving.is_some() || age > 60_000 || (self.playback.is_none() && age > 15_000) {
+            self.read_devices().await;
+        }
+        self.tend_move().await;
+        self.schedule_sync();
+    }
+
+    async fn read_devices(&mut self) {
+        self.devices_at_ms = self.clock.now_ms();
+        match self.api.devices().await {
+            Ok(d) => self.devices = d,
+            Err(e) => self.problem(e),
+        }
+    }
+
+    fn device_id(&self) -> Option<String> {
+        self.playback.as_ref().map(|p| p.device.id.clone())
+    }
+
+    /// The music is on another device than at the last look.
+    fn device_changed(&mut self) {
+        // The list says which device is active, so it is out of date too.
+        self.devices_at_ms = i64::MIN / 2;
+        // Moved from Spotify itself: the device picked here is not the one
+        // the person wants any more.
+        let on = self.device_id();
+        if self.moving.is_none() && on.is_some() && on != self.chosen {
+            self.chosen = None;
+        }
+    }
+
+    /// A move is over when Spotify shows the music on the other device. A
+    /// device that woke up a moment ago can miss the request, so Spotify is
+    /// asked a second time before the move is given up.
+    async fn tend_move(&mut self) {
+        let Some(m) = self.moving.clone() else { return };
+        let now = self.clock.now_ms();
+        if let Some(on) = self.playback.as_ref().map(|p| &p.device).filter(|on| on.is(&m.to)) {
+            self.chosen = Some(on.id.clone());
+            self.moving = None;
+            return;
+        }
+        if now < m.until_ms {
+            return;
+        }
+        self.moving = None;
+        // With nothing playing there was nothing to move. The device is still
+        // the one picked: what plays next is started there.
+        if !m.playing {
+            return;
+        }
+        // The list of devices was read a moment ago, in `sync`.
+        let to = self.devices.iter().find(|d| d.is(&m.to)).cloned();
+        if let Some(to) = to.filter(|_| !m.again) {
+            match self.api.transfer(&to.id, true).await {
+                Ok(()) => {
+                    self.chosen = Some(to.id.clone());
+                    self.moving = Some(Moving { to, playing: true, until_ms: now + MOVE_WAIT_MS, again: true });
+                    return;
+                }
+                Err(e) => tracing::warn!("moving the music to {} failed again: {e}", to.name),
             }
         }
-        self.schedule_sync();
+        self.chosen = None;
+        let still = match &self.playback {
+            Some(p) if p.is_playing => format!(" It is still playing on {}.", p.device.name),
+            _ => String::new(),
+        };
+        self.toast("error", format!("Spotify did not move the music to {}.{still}", m.to.name));
     }
 
     fn schedule_sync(&mut self) {
@@ -635,7 +741,7 @@ impl Engine {
                 next = boundary;
             }
         }
-        if self.sent.is_some() {
+        if self.sent.is_some() || self.moving.is_some() {
             next = next.min(now + 1_000);
         }
         if let Some(at) = self.queue_again_at_ms {
@@ -761,6 +867,10 @@ impl Engine {
     }
 
     fn volume(&self) -> Option<u8> {
+        // The volume of a device the music is on its way to is not known yet.
+        if self.moving.is_some() {
+            return None;
+        }
         let d = &self.playback.as_ref()?.device;
         if d.supports_volume { d.volume_percent } else { None }
     }
@@ -782,6 +892,10 @@ impl Engine {
                 self.devices_at_ms = i64::MIN / 2;
                 self.sync().await;
             }
+            Command::Devices => self.read_devices().await,
+            Command::Here(names) => {
+                self.here = names.iter().map(|n| plain_name(n)).filter(|n| !n.is_empty()).collect();
+            }
             Command::SetVisible(v) => {
                 self.visible = v;
                 if v {
@@ -800,6 +914,10 @@ impl Engine {
                 // A pause is not Spotify going quiet over a list.
                 if let Some(sent) = &mut self.sent {
                     sent.heard = true;
+                }
+                // Nor does music on its way to another device have to arrive playing.
+                if let Some(m) = &mut self.moving {
+                    m.playing = false;
                 }
                 self.api.pause().await?;
                 let now = self.clock.now_ms();
@@ -871,11 +989,7 @@ impl Engine {
                 self.queue_stale = true;
                 self.soon(500);
             }
-            Command::Transfer(id) => {
-                self.api.transfer(&id, true).await?;
-                self.devices_at_ms = i64::MIN / 2;
-                self.soon(900);
-            }
+            Command::Transfer(id) => self.transfer(id).await?,
             Command::QueueAdd(uri) => {
                 self.music_unlocked()?;
                 self.api.add_to_queue(&uri).await?;
@@ -1048,14 +1162,97 @@ impl Engine {
         Ok(())
     }
 
-    async fn play_with_fallback(&mut self, mut req: PlayRequest) -> Result<(), SpotifyError> {
-        if self.playback.is_none() && req.device_id.is_none() {
-            req.device_id = self.pick_device().await?;
+    /// Move the music to the device `id`. With nothing playing there is
+    /// nothing to move, and the device is the one that plays next.
+    async fn transfer(&mut self, id: String) -> Result<(), EngineError> {
+        let listed = self.devices.iter().find(|d| d.id == id).cloned();
+        if let Some(d) = listed.as_ref().filter(|d| d.is_restricted) {
+            return Err(EngineError::Invalid(format!("Spotify does not let other apps play on {}.", d.name)));
         }
+        // The music is there already. (While it is on its way somewhere
+        // else, picking the device it is still on calls it back.)
+        if self.moving.is_none() && self.device_id().as_deref() == Some(id.as_str()) {
+            self.chosen = Some(id);
+            return Ok(());
+        }
+        // A fade belongs to the device it began on, and so does the volume
+        // that comes back after it.
+        if let Some(mut s) = self.take_running() {
+            self.end_fade(&mut s).await;
+            self.stage = Stage::Running(s);
+        }
+        let to = listed.unwrap_or_else(|| Device {
+            id: id.clone(),
+            name: "that device".into(),
+            kind: String::new(),
+            is_active: false,
+            volume_percent: None,
+            supports_volume: false,
+            is_restricted: false,
+        });
+        let playing = self.is_playing();
+        let now = self.clock.now_ms();
+        let until_ms = match self.api.transfer(&id, playing).await {
+            Ok(()) => Some(now + MOVE_WAIT_MS),
+            // Music that plays has to arrive: Spotify is asked again shortly.
+            Err(SpotifyError::NoDevice | SpotifyError::NotFound | SpotifyError::Api { status: 500.., .. })
+                if playing =>
+            {
+                Some(now + MOVE_AGAIN_MS)
+            }
+            // Spotify has nothing to move and says so in several ways.
+            Err(
+                SpotifyError::NoDevice | SpotifyError::NotFound | SpotifyError::Forbidden(_) | SpotifyError::Api { .. },
+            ) if !playing => None,
+            Err(e) => return Err(e.into()),
+        };
+        self.moving = until_ms.map(|until_ms| Moving { to, playing, until_ms, again: false });
+        self.chosen = Some(id);
+        self.devices_at_ms = i64::MIN / 2;
+        // Music that could not start for want of a device starts there now.
+        if let Some(s) = self.running_mut()
+            && matches!(s.music, Music::Retry { .. })
+        {
+            s.music = Music::Retry { at_ms: now };
+        }
+        self.soon(700);
+        Ok(())
+    }
+
+    async fn play_with_fallback(&mut self, mut req: PlayRequest) -> Result<(), SpotifyError> {
+        // The device picked here is named for as long as the music is not on it.
+        let mut picked = false;
+        if req.device_id.is_none() {
+            req.device_id = match (&self.playback, &self.chosen) {
+                (Some(p), Some(chosen)) if p.device.id != *chosen => {
+                    picked = true;
+                    Some(chosen.clone())
+                }
+                (Some(_), _) => None,
+                (None, _) => self.pick_device().await?,
+            };
+        }
+        let res = self.play_or_pick_again(req).await;
+        // It gets one try. If it will not play, the next try goes to the
+        // device Spotify is on, as if nothing had been picked.
+        let passing = matches!(res, Err(SpotifyError::Network(_) | SpotifyError::RateLimited(_)));
+        if picked && res.is_err() && !passing {
+            self.chosen = None;
+            self.moving = None;
+        }
+        res
+    }
+
+    async fn play_or_pick_again(&mut self, mut req: PlayRequest) -> Result<(), SpotifyError> {
         match self.api.play(req.clone()).await {
             Ok(()) => Ok(()),
             Err(SpotifyError::NoDevice) => {
                 self.playback = None;
+                // The device that was picked is gone: another one will do.
+                if req.device_id.is_some() && req.device_id == self.chosen {
+                    self.chosen = None;
+                    self.moving = None;
+                }
                 req.device_id = self.pick_device().await?;
                 if req.device_id.is_none() {
                     return Err(SpotifyError::NoDevice);
@@ -1075,16 +1272,19 @@ impl Engine {
         }
     }
 
+    /// The device to start music on when none is playing: the one picked
+    /// here, the active one, this computer, any computer, any device at all.
     async fn pick_device(&mut self) -> Result<Option<String>, SpotifyError> {
         let devices = self.api.devices().await?;
         self.devices_at_ms = self.clock.now_ms();
         self.devices = devices;
-        let pick = self
-            .devices
-            .iter()
-            .find(|d| d.is_active)
-            .or_else(|| self.devices.iter().find(|d| d.kind.eq_ignore_ascii_case("computer") && !d.is_restricted))
-            .or_else(|| self.devices.iter().find(|d| !d.is_restricted));
+        let free = || self.devices.iter().filter(|d| !d.is_restricted);
+        let pick = free()
+            .find(|d| Some(&d.id) == self.chosen.as_ref())
+            .or_else(|| self.devices.iter().find(|d| d.is_active))
+            .or_else(|| device_here(&self.devices, &self.here).filter(|d| !d.is_restricted))
+            .or_else(|| free().find(|d| d.is_computer()))
+            .or_else(|| free().next());
         match pick {
             Some(d) => Ok(Some(d.id.clone())),
             None => Err(SpotifyError::NoDevice),
@@ -1768,6 +1968,9 @@ impl Engine {
             playback,
             upcoming: self.lineup.iter().take(VIEW).cloned().collect(),
             devices: self.devices.clone(),
+            here_device: device_here(&self.devices, &self.here).map(|d| d.id.clone()),
+            chosen_device: self.chosen.clone().filter(|id| self.devices.iter().any(|d| d.id == *id)),
+            moving_to: self.moving.as_ref().map(|m| m.to.id.clone()),
             session,
             notice: self.notice.clone(),
         };

@@ -11,7 +11,9 @@ use crate::model::*;
 use crate::spotify::auth::{self, TokenSource, Tokens};
 use crate::spotify::http::HttpSpotify;
 use crate::spotify::sim::Sim;
-use crate::spotify::{ARTIST_ALBUMS_MAX, AlbumRef, RepeatMode, SpotifyApi, SpotifyError, UserProfile};
+use crate::spotify::{
+    ARTIST_ALBUMS_MAX, AlbumRef, Device, RepeatMode, SpotifyApi, SpotifyError, UserProfile, device_here, plain_name,
+};
 use crate::store::{Store, save_tokens_in};
 use crate::timeline;
 use serde::Serialize;
@@ -27,10 +29,30 @@ pub struct AppOptions {
     pub data_dir: PathBuf,
     /// Opens a URL in the person's browser (for the Spotify sign-in).
     pub open_url: Arc<dyn Fn(&str) + Send + Sync>,
-    /// Starts the Spotify app in the background, if it is installed.
-    pub launch_spotify: Arc<dyn Fn() + Send + Sync>,
+    /// Starts the Spotify app in the background and tells how that went.
+    pub launch_spotify: Arc<dyn Fn() -> Launch + Send + Sync>,
+    /// What this computer is called (see `computer_names`). Spotify lists the
+    /// computer's own Spotify app under that name.
+    pub computer_names: Vec<String>,
     pub platform: String,
 }
+
+/// How starting the Spotify app on this computer went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// It was open already.
+    Running,
+    /// It is starting.
+    Started,
+    /// It is not installed, or it would not start.
+    Missing,
+}
+
+/// How long the Spotify app gets to show up among the devices: after a cold
+/// start, and when it was open all along (then it is listed already, or it is
+/// signed out and never will be).
+const APP_START_SECS: u32 = 25;
+const APP_OPEN_SECS: u32 = 5;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -107,7 +129,8 @@ struct Conn {
     api: Arc<dyn SpotifyApi>,
     engine: EngineHandle,
     user: UserProfile,
-    demo: bool,
+    /// The simulated Spotify, in demo mode.
+    sim: Option<Arc<Sim>>,
     clock: Clock,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -124,6 +147,9 @@ struct Inner {
     events: broadcast::Sender<AppEvent>,
     login: Mutex<Option<Pending>>,
     auth_error: Mutex<Option<String>>,
+    /// The name of this computer's Spotify app, where it was seen to go by
+    /// another name than the computer does.
+    app_name: Mutex<Option<String>>,
     http: reqwest::Client,
 }
 
@@ -170,6 +196,7 @@ impl App {
             events,
             login: Mutex::new(None),
             auth_error: Mutex::new(None),
+            app_name: Mutex::new(None),
             http,
         }))
     }
@@ -205,7 +232,7 @@ impl App {
                 (None, Some(_)) => "connecting",
                 _ => "disconnected",
             },
-            demo: conn.as_ref().is_some_and(|c| c.demo),
+            demo: conn.as_ref().is_some_and(|c| c.sim.is_some()),
             user: conn.as_ref().map(|c| c.user.clone()),
             client_id,
             redirect_uri: auth::redirect_uri(port),
@@ -229,9 +256,10 @@ impl App {
 
     // ---- Connections ----
 
-    async fn install(&self, api: Arc<dyn SpotifyApi>, clock: Clock, user: UserProfile, demo: bool) {
+    async fn install(&self, api: Arc<dyn SpotifyApi>, clock: Clock, user: UserProfile, sim: Option<Arc<Sim>>) {
         let settings = self.0.store.lock().unwrap().data.settings.clone();
         let engine = engine::spawn(api.clone(), clock.clone(), settings);
+        let _ = engine.send(Command::Here(self.names_here(sim.is_some()))).await;
         let mut tasks = Vec::new();
 
         let mut watch = engine.watch();
@@ -266,7 +294,7 @@ impl App {
             }
         }));
 
-        let old = self.0.conn.write().await.replace(Conn { api, engine, user, demo, clock, tasks });
+        let old = self.0.conn.write().await.replace(Conn { api, engine, user, sim, clock, tasks });
         if let Some(old) = old {
             for t in old.tasks {
                 t.abort();
@@ -297,7 +325,7 @@ impl App {
         }));
         let api: Arc<dyn SpotifyApi> = Arc::new(HttpSpotify::new(self.0.http.clone(), source));
         let user = api.me().await?;
-        self.install(api, Clock::wall(), user, false).await;
+        self.install(api, Clock::wall(), user, None).await;
         Ok(())
     }
 
@@ -350,7 +378,31 @@ impl App {
         let clock = Clock::virtual_now(rate.clamp(1.0, 600.0));
         let sim = Arc::new(Sim::new(clock.clone(), 2026));
         let user = sim.me().await.expect("simulated profile");
-        self.install(sim, clock, user, true).await;
+        self.install(sim.clone(), clock, user, Some(sim)).await;
+    }
+
+    /// The names this computer's own Spotify app can be listed under.
+    fn names_here(&self, demo: bool) -> Vec<String> {
+        if demo {
+            return vec![Sim::COMPUTER.to_string()];
+        }
+        let learned = self.0.app_name.lock().unwrap().clone();
+        self.0.opts.computer_names.iter().cloned().chain(learned).collect()
+    }
+
+    /// Start the Spotify app on this computer: in demo mode, the simulated one.
+    async fn launch(&self) -> Launch {
+        let sim = self.0.conn.read().await.as_ref().and_then(|c| Some((c.sim.clone()?, c.clock.rate())));
+        if let Some((sim, rate)) = sim {
+            if sim.app_is_open() {
+                return Launch::Running;
+            }
+            // A second and a half of real time, however fast the demo runs.
+            sim.open_app_in((1_500.0 * rate) as i64);
+            return Launch::Started;
+        }
+        let start = self.0.opts.launch_spotify.clone();
+        tokio::task::spawn_blocking(move || start()).await.unwrap_or(Launch::Missing)
     }
 
     async fn conn(&self) -> Result<(Arc<dyn SpotifyApi>, EngineHandle, Clock), RpcError> {
@@ -418,7 +470,7 @@ impl App {
             }
             "auth.logout" | "demo.stop" => {
                 self.cancel_login();
-                let was_demo = self.0.conn.read().await.as_ref().is_some_and(|c| c.demo);
+                let was_demo = self.0.conn.read().await.as_ref().is_some_and(|c| c.sim.is_some());
                 self.disconnect().await;
                 if !was_demo {
                     self.0.store.lock().unwrap().clear_tokens();
@@ -431,8 +483,29 @@ impl App {
                 self.start_demo(rate.unwrap_or(1.0)).await;
                 ok(())
             }
+            // Demo only: put the simulated Spotify in a state worth looking at.
+            "demo.scene" => {
+                let sim = self.0.conn.read().await.as_ref().and_then(|c| c.sim.clone());
+                let sim = sim.ok_or_else(|| RpcError::invalid("Scenes are for demo mode."))?;
+                match arg::<String>(&p, "name")?.as_str() {
+                    // The music is on the speaker and the Spotify app on this Mac is closed.
+                    "speaker" => {
+                        sim.transfer("sim-speaker", true).await?;
+                        sim.close_app();
+                        self.engine(Command::Refresh).await
+                    }
+                    // Somebody opens the Spotify app on this Mac. Nothing tells dialedin.
+                    "app_opened" => {
+                        sim.open_app_in(0);
+                        ok(())
+                    }
+                    other => Err(RpcError::invalid(format!("Unknown scene \"{other}\"."))),
+                }
+            }
             "spotify.launch" => {
-                (self.0.opts.launch_spotify)();
+                if self.launch().await == Launch::Missing {
+                    return Err(no_app());
+                }
                 if let Ok((_, engine, _)) = self.conn().await {
                     tokio::spawn(async move {
                         for _ in 0..4 {
@@ -549,6 +622,8 @@ impl App {
             "player.shuffle" => self.engine(Command::Shuffle(arg(&p, "on")?)).await,
             "player.repeat" => self.engine(Command::Repeat(arg::<RepeatMode>(&p, "mode")?)).await,
             "player.transfer" => self.engine(Command::Transfer(arg(&p, "device_id")?)).await,
+            "player.transfer_here" => self.play_here().await,
+            "player.devices" => self.engine(Command::Devices).await,
             "player.queue" => self.engine(Command::QueueAdd(arg(&p, "uri")?)).await,
             "player.refresh" => self.engine(Command::Refresh).await,
 
@@ -658,7 +733,9 @@ impl App {
         let auto = self.0.store.lock().unwrap().data.settings.launch_spotify;
         match engine.send(cmd.clone()).await {
             Err(EngineError::Spotify(SpotifyError::NoDevice)) if auto => {
-                (self.0.opts.launch_spotify)();
+                if self.launch().await == Launch::Missing {
+                    return Err(SpotifyError::NoDevice.into());
+                }
                 for _ in 0..12 {
                     tokio::time::sleep(Duration::from_millis(1000)).await;
                     if api.devices().await.is_ok_and(|d| !d.is_empty()) {
@@ -673,6 +750,83 @@ impl App {
                 ok(())
             }
         }
+    }
+
+    /// Move the music to this computer. If its Spotify app is closed, the app
+    /// is started in the background first, and the move waits until it shows
+    /// up among the devices.
+    async fn play_here(&self) -> Rpc {
+        let (api, engine, _) = self.conn().await?;
+        let demo = self.0.conn.read().await.as_ref().is_some_and(|c| c.sim.is_some());
+        let names: Vec<String> = self.names_here(demo).iter().map(|n| plain_name(n)).collect();
+        let before = api.devices().await?;
+        let mut found = device_here(&before, &names).cloned();
+        if found.is_none() {
+            let launch = self.launch().await;
+            let secs = match launch {
+                Launch::Missing => return Err(no_app()),
+                Launch::Started => APP_START_SECS,
+                Launch::Running => APP_OPEN_SECS,
+            };
+            for _ in 0..secs {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Ok(now) = api.devices().await else { continue };
+                found = device_here(&now, &names).cloned();
+                if found.is_none()
+                    && let Some(app) = app_under_another_name(&before, &now, launch)
+                {
+                    *self.0.app_name.lock().unwrap() = Some(app.name.clone());
+                    engine.send(Command::Here(self.names_here(demo))).await?;
+                    found = Some(app);
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            if found.is_none() {
+                return Err(RpcError::new(
+                    "no_device",
+                    match launch {
+                        Launch::Started => {
+                            "Spotify was started on this computer but has not shown up as a device yet. \
+                             Try again in a moment, or open Spotify and check that it is signed in."
+                        }
+                        _ => {
+                            "Spotify is open on this computer but does not show up as a device. \
+                             Check that it is signed in to the account dialedin uses."
+                        }
+                    },
+                ));
+            }
+        }
+        // The engine has to know the device before it is asked to move there.
+        engine.send(Command::Devices).await?;
+        engine.send(Command::Transfer(found.map(|d| d.id).unwrap_or_default())).await?;
+        ok(())
+    }
+}
+
+fn no_app() -> RpcError {
+    RpcError::new(
+        "no_spotify_app",
+        "Spotify could not be started on this computer. Is the Spotify app installed? Another device works too.",
+    )
+}
+
+/// This computer's Spotify app when it is not listed under the computer's
+/// name: the one computer that showed up after the app was started here, or
+/// the only computer there is if the app was open all along.
+fn app_under_another_name(before: &[Device], now: &[Device], launch: Launch) -> Option<Device> {
+    let computers: Vec<&Device> = now.iter().filter(|d| d.is_computer() && !d.is_restricted).collect();
+    let fresh: Vec<&Device> = computers.iter().copied().filter(|d| !before.iter().any(|b| b.id == d.id)).collect();
+    let candidates = match launch {
+        Launch::Started => fresh,
+        Launch::Running => computers,
+        Launch::Missing => Vec::new(),
+    };
+    match candidates[..] {
+        [one] => Some(one.clone()),
+        _ => None,
     }
 }
 
@@ -691,18 +845,55 @@ pub fn open_in_browser(url: &str) {
 }
 
 /// Start the Spotify desktop app without bringing it to the front.
-pub fn launch_spotify_app() {
-    let result = if cfg!(target_os = "macos") {
-        // -g: do not activate, -j: launch hidden.
-        std::process::Command::new("open").args(["-g", "-j", "-a", "Spotify"]).spawn()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd").args(["/C", "start", "", "spotify:"]).spawn()
-    } else {
-        std::process::Command::new("spotify").spawn()
-    };
-    if let Err(e) = result {
-        tracing::warn!("could not start Spotify: {e}");
+pub fn launch_spotify_app() -> Launch {
+    use std::process::{Command, Stdio};
+    if cfg!(target_os = "macos") {
+        let quiet = |cmd: &mut Command| cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        // The app itself is the one process called exactly "Spotify".
+        let was_open = quiet(Command::new("pgrep").args(["-x", "Spotify"])).is_ok_and(|s| s.success());
+        // -g: do not activate, -j: launch hidden. `open` fails when there is
+        // no such app.
+        return match quiet(Command::new("open").args(["-g", "-j", "-a", "Spotify"])) {
+            Ok(status) if !status.success() => Launch::Missing,
+            Ok(_) if was_open => Launch::Running,
+            Ok(_) => Launch::Started,
+            Err(e) => {
+                tracing::warn!("could not start Spotify: {e}");
+                Launch::Missing
+            }
+        };
     }
+    let started = if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "start", "", "spotify:"]).spawn()
+    } else {
+        Command::new("spotify").spawn()
+    };
+    match started {
+        Ok(_) => Launch::Started,
+        Err(e) => {
+            tracing::warn!("could not start Spotify: {e}");
+            Launch::Missing
+        }
+    }
+}
+
+/// What this computer is called. Spotify lists the computer's own Spotify app
+/// among the devices under that name.
+pub fn computer_names() -> Vec<String> {
+    let ask = |program: &str, args: &[&str]| {
+        let out = std::process::Command::new(program).args(args).output().ok()?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !name.is_empty()).then_some(name)
+    };
+    let mut names = Vec::new();
+    if cfg!(target_os = "macos") {
+        // The name in System Settings, and the one used on the network.
+        names.extend(ask("scutil", &["--get", "ComputerName"]));
+        names.extend(ask("scutil", &["--get", "LocalHostName"]));
+    }
+    names.extend(std::env::var("COMPUTERNAME").ok());
+    names.extend(ask("hostname", &[]).map(|h| h.split('.').next().unwrap_or_default().to_string()));
+    names
 }
 
 #[cfg(test)]
@@ -714,7 +905,8 @@ mod tests {
         let app = App::new(AppOptions {
             data_dir: dir.clone(),
             open_url: Arc::new(|_| {}),
-            launch_spotify: Arc::new(|| {}),
+            launch_spotify: Arc::new(|| Launch::Started),
+            computer_names: Vec::new(),
             platform: "test".into(),
         });
         (app, dir)
@@ -794,7 +986,8 @@ mod tests {
         let again = App::new(AppOptions {
             data_dir: dir.clone(),
             open_url: Arc::new(|_| {}),
-            launch_spotify: Arc::new(|| {}),
+            launch_spotify: Arc::new(|| Launch::Started),
+            computer_names: Vec::new(),
             platform: "test".into(),
         });
         assert_eq!(again.rpc("pomos.list", json!({})).await.unwrap().as_array().unwrap().len(), 1);
@@ -857,6 +1050,172 @@ mod tests {
         let albums = artist["albums"]["items"].as_array().unwrap();
         assert_eq!(albums.len(), 12, "more than one request's worth");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `connected` is told about the Spotify app on the computer.
+    #[derive(Clone, Copy)]
+    struct Local {
+        /// How starting it goes. When it starts, it shows up three seconds later.
+        launch: Launch,
+        /// What the computer is called.
+        name: &'static str,
+    }
+
+    /// A connection like the real one, to a simulated Spotify. Also tells how
+    /// many times the app was asked to start.
+    async fn connected(local: Local) -> (App, Arc<Sim>, Arc<Mutex<u32>>, PathBuf) {
+        let dir = std::env::temp_dir().join(crate::util::new_id("dialedin-app"));
+        let clock = Clock::virtual_now(1.0);
+        let sim = Arc::new(Sim::new(clock.clone(), 7));
+        let launches = Arc::new(Mutex::new(0));
+        let (starts, count) = (sim.clone(), launches.clone());
+        let app = App::new(AppOptions {
+            data_dir: dir.clone(),
+            open_url: Arc::new(|_| {}),
+            launch_spotify: Arc::new(move || {
+                *count.lock().unwrap() += 1;
+                if local.launch == Launch::Started {
+                    starts.open_app_in(3_000);
+                }
+                local.launch
+            }),
+            computer_names: vec![local.name.to_string()],
+            platform: "test".into(),
+        });
+        let user = sim.me().await.unwrap();
+        app.install(sim.clone(), clock, user, None).await;
+        (app, sim, launches, dir)
+    }
+
+    /// Start some music, then put it on the speaker.
+    async fn music_on_the_speaker(app: &App, sim: &Sim) {
+        let lists = app.rpc("library.playlists", json!({})).await.unwrap();
+        let pl = &lists["items"][0];
+        let source = json!({ "uri": pl["uri"], "kind": "playlist", "name": pl["name"], "total": pl["total"] });
+        app.rpc("player.play", json!({ "source": source })).await.unwrap();
+        sim.transfer("sim-speaker", true).await.unwrap();
+        app.rpc("player.refresh", json!({})).await.unwrap();
+    }
+
+    /// Where the app shows the music, a few seconds on: `(device, is it this computer, playing)`.
+    async fn where_it_plays(app: &App) -> (Value, bool, Value) {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        let snap = app.rpc("app.snapshot", json!({})).await.unwrap();
+        assert_eq!(snap["moving_to"], Value::Null, "the move is over");
+        let device = snap["playback"]["device"]["id"].clone();
+        (device.clone(), snap["here_device"] == device, snap["playback"]["is_playing"].clone())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn this_computer_is_one_click_away_while_its_spotify_app_is_closed() {
+        let (app, dir) = app();
+        app.rpc("demo.start", json!({ "rate": 1 })).await.unwrap();
+        let lists = app.rpc("library.playlists", json!({})).await.unwrap();
+        let pl = &lists["items"][0];
+        let source = json!({ "uri": pl["uri"], "kind": "playlist", "name": pl["name"], "total": pl["total"] });
+        app.rpc("player.play", json!({ "source": source })).await.unwrap();
+        let snap = app.rpc("app.snapshot", json!({})).await.unwrap();
+        assert_eq!(snap["here_device"], "sim-mac");
+
+        // The music is on a speaker and Spotify on this computer is closed:
+        // the list has the speaker only.
+        app.rpc("demo.scene", json!({ "name": "speaker" })).await.unwrap();
+        let snap = app.rpc("app.snapshot", json!({})).await.unwrap();
+        assert_eq!(snap["devices"].as_array().unwrap().len(), 1);
+        assert_eq!((&snap["playback"]["device"]["id"], &snap["here_device"]), (&json!("sim-speaker"), &Value::Null));
+        assert_eq!(snap["playback"]["is_playing"], true);
+
+        app.rpc("player.transfer_here", json!({})).await.unwrap();
+        assert_eq!(where_it_plays(&app).await, (json!("sim-mac"), true, json!(true)));
+        assert_eq!(app.rpc("demo.scene", json!({ "name": "nope" })).await.unwrap_err().code, "invalid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_spotify_app_is_found_by_the_computers_name_and_not_started_again() {
+        let (app, sim, launches, dir) = connected(Local { launch: Launch::Running, name: "this-mac" }).await;
+        music_on_the_speaker(&app, &sim).await;
+        app.rpc("player.transfer_here", json!({})).await.unwrap();
+        assert_eq!(where_it_plays(&app).await, (json!("sim-mac"), true, json!(true)));
+        assert_eq!(*launches.lock().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_spotify_app_under_another_name_is_known_by_showing_up_when_it_is_started() {
+        let (app, sim, launches, dir) = connected(Local { launch: Launch::Started, name: "Somebody's Laptop" }).await;
+        music_on_the_speaker(&app, &sim).await;
+        sim.close_app();
+        app.rpc("player.transfer_here", json!({})).await.unwrap();
+        assert_eq!(where_it_plays(&app).await, (json!("sim-mac"), true, json!(true)));
+        assert_eq!(*launches.lock().unwrap(), 1);
+
+        // From then on it is known without starting anything.
+        sim.transfer("sim-speaker", true).await.unwrap();
+        app.rpc("player.refresh", json!({})).await.unwrap();
+        app.rpc("player.transfer_here", json!({})).await.unwrap();
+        assert_eq!(where_it_plays(&app).await, (json!("sim-mac"), true, json!(true)));
+        assert_eq!(*launches.lock().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_spotify_app_under_another_name_is_the_only_computer_listed() {
+        let (app, sim, _, dir) = connected(Local { launch: Launch::Running, name: "Somebody's Laptop" }).await;
+        music_on_the_speaker(&app, &sim).await;
+        app.rpc("player.transfer_here", json!({})).await.unwrap();
+        assert_eq!(where_it_plays(&app).await, (json!("sim-mac"), true, json!(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_spotify_app_that_is_missing_or_never_shows_up_is_said_plainly() {
+        let (app, sim, _, dir) = connected(Local { launch: Launch::Missing, name: "Somebody's Laptop" }).await;
+        music_on_the_speaker(&app, &sim).await;
+        sim.close_app();
+        let err = app.rpc("player.transfer_here", json!({})).await.unwrap_err();
+        assert_eq!(err.code, "no_spotify_app");
+        assert_eq!(app.rpc("spotify.launch", json!({})).await.unwrap_err().code, "no_spotify_app");
+
+        // Open, but signed out: it never becomes a device.
+        let (app, sim, _, dir2) = connected(Local { launch: Launch::Running, name: "Somebody's Laptop" }).await;
+        music_on_the_speaker(&app, &sim).await;
+        sim.close_app();
+        let err = app.rpc("player.transfer_here", json!({})).await.unwrap_err();
+        assert_eq!(err.code, "no_device");
+        assert!(err.message.contains("signed in"), "{}", err.message);
+        assert_eq!(sim.active_device().as_deref(), Some("sim-speaker"), "the music stays where it is");
+        for d in [dir, dir2] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_computer_is_only_taken_for_this_one_when_there_is_no_doubt() {
+        let computer = |id: &str| Device {
+            id: id.into(),
+            name: id.to_uppercase(),
+            kind: "Computer".into(),
+            is_active: false,
+            volume_percent: None,
+            supports_volume: true,
+            is_restricted: false,
+        };
+        let speaker = Device { kind: "Speaker".into(), ..computer("s") };
+        let guess =
+            |before: &[Device], now: &[Device], launch| app_under_another_name(before, now, launch).map(|d| d.id);
+        let (a, b) = (computer("a"), computer("b"));
+        let both = [a.clone(), b.clone(), speaker.clone()];
+        // Started here: the computer that was not there before.
+        assert_eq!(guess(std::slice::from_ref(&a), &both, Launch::Started), Some("b".into()));
+        assert_eq!(guess(&[], &both, Launch::Started), None, "two showed up");
+        assert_eq!(guess(&both, &both, Launch::Started), None, "none showed up");
+        // Open all along: the only computer.
+        assert_eq!(guess(&[], &[a.clone(), speaker.clone()], Launch::Running), Some("a".into()));
+        assert_eq!(guess(&[], &both, Launch::Running), None);
+        assert_eq!(guess(&[], &[speaker], Launch::Running), None);
+        let locked = Device { is_restricted: true, ..a };
+        assert_eq!(guess(&[], &[locked, b], Launch::Running), Some("b".into()));
     }
 
     #[tokio::test]

@@ -139,6 +139,12 @@ export interface Snapshot {
   playback: Playback | null;
   upcoming: Track[];
   devices: Device[];
+  /** Which of `devices` is the Spotify app on this computer. */
+  here_device: string | null;
+  /** The device picked in dialedin: what plays next plays there. */
+  chosen_device: string | null;
+  /** The device the music is on its way to. */
+  moving_to: string | null;
   session: SessionView | null;
   notice: { code: NoticeCode; message: string } | null;
 }
