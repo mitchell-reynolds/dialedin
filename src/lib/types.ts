@@ -97,7 +97,9 @@ export interface Playback {
   fetched_at_ms: number;
 }
 
-export type LandingMode = "open" | "track_end" | "after_next" | "landing" | "cut" | "final";
+export type LandingMode = "open" | "song" | "cut" | "final";
+
+export type NoticeCode = "unauthorized" | "premium" | "no_device" | "rate_limited" | "network" | "error";
 
 export interface PhaseView {
   index: number;
@@ -138,7 +140,7 @@ export interface Snapshot {
   upcoming: Track[];
   devices: Device[];
   session: SessionView | null;
-  notice: { code: string; message: string } | null;
+  notice: { code: NoticeCode; message: string } | null;
 }
 
 export interface UserProfile {

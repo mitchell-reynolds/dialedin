@@ -61,7 +61,7 @@ impl Rig {
     }
 
     /// Advance in one-second steps until `f` holds (or panic after `max_secs`).
-    async fn until(&self, max_secs: u64, f: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
+    async fn until(&self, max_secs: u64, mut f: impl FnMut(&Snapshot) -> bool) -> Arc<Snapshot> {
         for _ in 0..max_secs {
             let s = self.snap();
             if f(&s) {
@@ -72,9 +72,39 @@ impl Rig {
         panic!("condition not reached within {max_secs}s; last snapshot: {:#?}", self.snap().core.session);
     }
 
+    /// Like `until`, and also tells which songs played on the way.
+    async fn heard_until(&self, max_secs: u64, f: impl Fn(&Snapshot) -> bool) -> (Vec<String>, Arc<Snapshot>) {
+        let mut heard: Vec<String> = Vec::new();
+        let s = self
+            .until(max_secs, |s| {
+                let done = f(s);
+                let now = playing(self);
+                if !done && heard.last() != Some(&now) {
+                    heard.push(now);
+                }
+                done
+            })
+            .await;
+        (heard, s)
+    }
+
     fn elapsed(&self) -> i64 {
         self.clock.now_ms() - T0
     }
+}
+
+/// The queue as the app shows it.
+fn queue(r: &Rig) -> Vec<String> {
+    r.snap().core.upcoming.iter().map(|t| t.id.clone()).collect()
+}
+
+/// How many times Spotify was handed a list of songs in place of its own order.
+fn lists_sent(r: &Rig) -> usize {
+    r.sim.log().iter().filter(|l| l.starts_with("play uris[")).count()
+}
+
+fn playing(r: &Rig) -> String {
+    r.sim.current_uri().unwrap_or_default().replace("spotify:track:", "")
 }
 
 fn phase_len(s: &Snapshot, i: usize) -> i64 {
@@ -146,42 +176,258 @@ fn tricky_plan(order: PlayOrder) -> DayPlan {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_landing_track_is_queued_when_the_next_song_would_overshoot() {
+async fn the_songs_after_the_next_one_are_rearranged_so_one_ends_inside_the_window() {
     let recharge: Vec<i64> = vec![180; 6];
     let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
     r.sim.lock_shuffle();
     r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
+    r.secs(5).await;
 
-    // While the 3:20 song plays, the UI can already show the planned landing.
-    r.until(21 * 60, |_| r.elapsed() >= 20 * MIN + 30_000).await;
+    // The queue shows five songs. Left alone they would end at 10:00, 15:00,
+    // 20:00, 23:20 and 31:40. The next one stays; of the four behind it, three
+    // now add up to end at 26:40, and the one left over comes after them.
+    assert_eq!(queue(&r), ["t2", "t3", "t5", "t6", "t4"]);
     let s = r.snap();
     let landing = &s.core.session.as_ref().unwrap().landing;
-    assert_eq!(landing.mode, LandingMode::Landing);
-    assert_eq!(landing.track_uri.as_deref(), Some("spotify:track:t8"));
-    assert!((landing.at_ms.unwrap() - (T0 + 25 * MIN)).abs() <= 1_000);
-    assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")), "queued only near the end of the song");
+    assert_eq!(landing.mode, LandingMode::Song);
+    assert_eq!(landing.track_uri.as_deref(), Some("spotify:track:t6"));
+    assert!((landing.at_ms.unwrap() - (T0 + 26 * MIN + 40_000)).abs() <= 1_000);
 
-    let s = r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
-    assert_eq!(
-        r.sim.log().iter().filter(|l| l.starts_with("queue ")).collect::<Vec<_>>(),
-        vec!["queue spotify:track:t8"]
-    );
+    // Spotify is told when it starts to matter: at the end of the song after
+    // which its own order would differ.
+    r.until(6 * 60, |_| playing(&r) == "t2").await;
+    assert_eq!(lists_sent(&r), 0);
+    r.until(6 * 60, |_| playing(&r) == "t3").await;
+    assert_eq!(lists_sent(&r), 1);
+    r.secs(5).await;
+    assert_eq!(queue(&r), ["t5", "t6", "t4", "t7", "t8"]);
+    let pb = r.snap().core.playback.clone().unwrap();
+    assert!(pb.shuffle, "the block is still a shuffled one");
+    assert_eq!(pb.context_uri.as_deref(), Some("spotify:playlist:focus"), "and still plays from its playlist");
+
+    let (heard, s) = r.heard_until(20 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert_eq!(heard, ["t3", "t5", "t6"], "t6 is the last song of the block");
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:recharge"));
+    assert_eq!(lists_sent(&r), 1);
+    assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")), "nothing is added to Spotify's queue");
+    // Two song changes were made a moment early: the hand-over and the switch.
     let len = phase_len(&s, 0);
-    assert!((len - (25 * MIN - 700)).abs() <= 1_000, "focus ran {len} ms");
+    assert!((len - (26 * MIN + 40_000 - 1_400)).abs() <= 1_000, "focus ran {len} ms");
 }
 
 #[tokio::test(start_paused = true)]
-async fn skipping_the_landing_track_picks_another_one() {
+async fn next_always_plays_the_song_that_was_shown_as_next() {
+    let focus: Vec<i64> = (0..40).map(|i| 150 + (i * 37) % 210).collect();
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", false, &focus), ("recharge", false, &recharge)]);
+    let plan = DayPlan {
+        pomos: vec![pomo("s", ("focus", 40, 25), ("recharge", 6, 5), PlayOrder::Shuffle); 1],
+        finish_at_ms: None,
+    };
+    r.h.send(Command::Start(plan)).await.unwrap();
+    // Skips all through the block, some with the app's button and some from
+    // outside it, as a media key would.
+    for (i, wait) in [200, 150, 95, 240, 60, 170, 20, 110, 45, 130, 80].into_iter().enumerate() {
+        r.secs(wait).await;
+        if r.snap().core.session.as_ref().unwrap().current != 0 {
+            break;
+        }
+        let shown = queue(&r);
+        if i % 2 == 0 {
+            r.sim.next().await.unwrap();
+        } else {
+            r.h.send(Command::Next).await.unwrap();
+        }
+        assert_eq!(playing(&r), shown[0], "skip {i} at {} s", r.elapsed() / 1000);
+        assert_eq!(shown.len(), 5);
+    }
+    let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert!(in_window(phase_len(&s, 0), 25 * MIN), "focus ran {} ms", phase_len(&s, 0));
+    assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_button_fits_the_songs_behind_the_next_one_again() {
     let recharge: Vec<i64> = vec![180; 6];
     let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
     r.sim.lock_shuffle();
     r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
-    // The landing track (t8, 1:40) starts at 23:20. Skip it 20 s in.
-    r.until(25 * 60, |_| r.elapsed() >= 23 * MIN + 40_000).await;
-    assert_eq!(r.sim.current_uri().as_deref(), Some("spotify:track:t8"));
+    r.secs(60).await;
+    assert_eq!(queue(&r), ["t2", "t3", "t5", "t6", "t4"]);
+    // Next, four minutes before the song would have ended: t2 plays, and what
+    // comes after it has four minutes more to fill.
+    r.h.send(Command::Next).await.unwrap();
+    assert_eq!(playing(&r), "t2");
+    r.secs(2).await;
+    assert_eq!(queue(&r), ["t3", "t5", "t6", "t7", "t4"]);
+    assert_eq!(lists_sent(&r), 0, "Spotify's own order still has the right song next");
+    // Next again. t3 plays, and the song after it is not the one Spotify had
+    // there: the new order goes out with the skip itself.
+    r.secs(8).await;
+    r.h.send(Command::Next).await.unwrap();
+    assert_eq!(playing(&r), "t3");
+    assert_eq!(lists_sent(&r), 1);
+    r.secs(2).await;
+    assert_eq!(queue(&r), ["t5", "t6", "t7", "t4", "t8"]);
+
+    let (heard, s) = r.heard_until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert_eq!(heard, ["t3", "t5", "t6", "t7", "t4"]);
+    // 1:10 of skipped songs, then 5:00 + 3:20 + 8:20 + 2:30 + 5:00.
+    let len = phase_len(&s, 0);
+    assert!((len - (25 * MIN + 20_000 - 700)).abs() <= 1_000, "focus ran {len} ms");
+    assert_eq!(lists_sent(&r), 1);
+    assert!(r.sim.log().iter().all(|l| !l.starts_with("volume ")), "it ended with a song, not with a fade");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skip_from_outside_is_made_up_for_when_that_song_ends() {
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
+    r.secs(60).await;
     r.sim.next().await.unwrap();
-    let s = r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
-    assert!(in_window(phase_len(&s, 0), 25 * MIN), "focus ran {} ms", phase_len(&s, 0));
+    assert_eq!(playing(&r), "t2");
+    r.secs(10).await;
+    // The songs behind t3 are fitted to the four minutes that were skipped.
+    assert_eq!(queue(&r), ["t3", "t5", "t6", "t7", "t4"]);
+    assert_eq!(lists_sent(&r), 0, "nothing is sent in the middle of a song");
+    r.until(6 * 60, |_| playing(&r) == "t3").await;
+    assert_eq!(lists_sent(&r), 1);
+    let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    // 1:00 + 5:00 + 5:00 + 3:20 + 8:20 + 2:30 is 25:10.
+    let len = phase_len(&s, 0);
+    assert!((len - (25 * MIN + 10_000 - 1_400)).abs() <= 1_000, "focus ran {len} ms");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_too_long_for_the_block_leaves_the_queue() {
+    // A 30-minute song in a 30-minute block, third in line.
+    let focus: [i64; 12] = [200, 180, 1800, 240, 200, 220, 210, 190, 230, 205, 215, 225];
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    let mut plan = tricky_plan(PlayOrder::Shuffle);
+    plan.pomos[0].focus.secs = 30 * 60;
+    r.h.send(Command::Start(plan)).await.unwrap();
+    r.secs(5).await;
+    assert_eq!(queue(&r), ["t2", "t4", "t5", "t6", "t7"]);
+    r.until(10 * 60, |_| playing(&r) == "t4").await;
+    assert_eq!(lists_sent(&r), 1);
+    let s = r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert!(in_window(phase_len(&s, 0), 30 * MIN), "focus ran {} ms", phase_len(&s, 0));
+    assert!(r.sim.log().iter().all(|l| !l.starts_with("volume ")), "no song had to be cut");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_too_long_that_is_next_is_left_alone_and_can_be_skipped() {
+    let focus: [i64; 12] = [200, 1800, 180, 240, 200, 220, 210, 190, 230, 205, 215, 225];
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &focus), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    let mut plan = tricky_plan(PlayOrder::Shuffle);
+    plan.pomos[0].focus.secs = 30 * 60;
+    r.h.send(Command::Start(plan)).await.unwrap();
+    r.secs(5).await;
+    assert_eq!(queue(&r)[0], "t2");
+    assert_eq!(lists_sent(&r), 0);
+    // It starts when its turn comes. Skipped, the block goes on to land on a song.
+    r.until(5 * 60, |_| playing(&r) == "t2").await;
+    r.secs(20).await;
+    r.h.send(Command::Next).await.unwrap();
+    assert_eq!(playing(&r), "t3");
+    let s = r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert!(in_window(phase_len(&s, 0), 30 * MIN), "focus ran {} ms", phase_len(&s, 0));
+    assert!(r.sim.log().iter().all(|l| !l.starts_with("volume ")), "no song had to be cut");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_queued_by_hand_plays_next_and_only_once() {
+    let recharge: Vec<i64> = vec![180; 6];
+    let extra: [i64; 1] = [120];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge), ("extra", true, &extra)]);
+    r.sim.lock_shuffle();
+    // Queueing is for Recharge Blocks, so the tricky list is the recharge music here.
+    let mut sp = pomo("s", ("recharge", 6, 5), ("focus", 11, 25), PlayOrder::Shuffle);
+    sp.recharge.source.as_mut().unwrap().total = None;
+    r.h.send(Command::Start(DayPlan { pomos: vec![sp; 2], finish_at_ms: None })).await.unwrap();
+    r.until(10 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    r.secs(30).await;
+    r.h.send(Command::QueueAdd("spotify:track:t18".into())).await.unwrap();
+    r.secs(2).await;
+    assert_eq!(queue(&r)[..2], ["t18", "t2"], "it goes in front, and the song behind it stays as well");
+    let (heard, s) = r.heard_until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 2)).await;
+    assert_eq!(heard.iter().filter(|t| *t == "t18").count(), 1, "heard {heard:?}");
+    assert_eq!(heard[..3], ["t1", "t18", "t2"]);
+    assert!(in_window(phase_len(&s, 1), 25 * MIN), "recharge ran {} ms", phase_len(&s, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_spotify_goes_quiet_over_a_list_the_playlist_plays_on() {
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    r.sim.break_lists();
+    r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
+    // The first list goes out when t2 ends, and Spotify stops.
+    r.until(11 * 60, |_| lists_sent(&r) == 1).await;
+    assert!(!r.sim.is_playing());
+    r.secs(4).await;
+    assert!(r.sim.is_playing(), "the playlist was started again");
+    assert_eq!(playing(&r), "t3", "at the song that was due");
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
+    // Nothing is rearranged after that: the block ends as "in order" would.
+    let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert_eq!(lists_sent(&r), 1);
+    assert!((phase_len(&s, 0) - 25 * MIN).abs() <= 50, "focus ran {} ms", phase_len(&s, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_runs_out_gives_way_to_the_playlist() {
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
+    // Spotify gets a list of 20 songs when t2 ends. Then the block is made an
+    // hour longer, and the person skips through all of the list.
+    r.until(11 * 60, |_| lists_sent(&r) == 1).await;
+    r.h.send(Command::Extend(60 * MIN)).await.unwrap();
+    for _ in 0..19 {
+        r.secs(4).await;
+        r.sim.next().await.unwrap();
+    }
+    r.secs(6).await;
+    assert_eq!(r.sim.context_uri(), None, "the last song of the list is playing");
+    // Spotify would start the list over. The playlist takes over instead, at
+    // the song that is shown as next.
+    let next = queue(&r)[0].clone();
+    r.until(10 * 60, |_| r.sim.context_uri().is_some()).await;
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
+    assert_eq!(playing(&r), next);
+    assert_eq!(lists_sent(&r), 1);
+    assert_eq!(r.snap().core.session.as_ref().unwrap().current, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shuffle_turned_off_brings_the_playlist_back_in_its_own_order() {
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
+    r.until(11 * 60, |_| playing(&r) == "t3").await;
+    assert_eq!(lists_sent(&r), 1);
+    r.secs(5).await;
+    assert_eq!(queue(&r)[0], "t5");
+    r.h.send(Command::Shuffle(false)).await.unwrap();
+    r.secs(2).await;
+    assert!(!r.snap().core.playback.as_ref().unwrap().shuffle);
+    // The next song is still the one that was shown; after it the playlist
+    // goes on as it is written.
+    r.until(6 * 60, |_| playing(&r) == "t5").await;
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:focus"));
+    r.secs(5).await;
+    assert_eq!(queue(&r), ["t6", "t7", "t8", "t9", "t10"]);
+    assert_eq!(lists_sent(&r), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -190,7 +436,8 @@ async fn in_order_playback_is_never_reordered() {
     let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
     r.h.send(Command::Start(tricky_plan(PlayOrder::InOrder))).await.unwrap();
     let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
-    assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")), "no landing track in order mode");
+    assert_eq!(lists_sent(&r), 0, "the order is Spotify's own all the way");
+    assert!(!r.sim.log().iter().any(|l| l.starts_with("queue ")));
     // The 8:20 song is faded out at the 25:00 target instead.
     assert!((phase_len(&s, 0) - 25 * MIN).abs() <= 50);
 }
@@ -492,17 +739,42 @@ async fn five_more_minutes_during_the_final_fade_brings_the_volume_back() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn recharge_music_changed_while_paused_is_what_play_starts() {
+async fn music_chosen_for_the_running_block_plays_right_then_even_when_paused() {
     let r = two_lists();
     r.h.send(Command::Start(one_pomo(25, 10, 2, None))).await.unwrap();
     r.until(40 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     r.secs(30).await;
     r.h.send(Command::Pause).await.unwrap();
-    r.h.send(Command::SetSource { index: 1, source: src("other", 30), order: None }).await.unwrap();
-    assert!(!r.sim.is_playing(), "choosing music does not end the pause");
-    r.h.send(Command::Resume).await.unwrap();
-    assert!(r.sim.is_playing());
+    assert!(!r.sim.is_playing());
+    r.h.send(set_source(1, "other")).await.unwrap();
+    assert!(r.sim.is_playing(), "choosing music for the block that is running plays it");
     assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:other"));
+
+    // Music for a later block is only noted: a pause stays a pause.
+    r.h.send(Command::Pause).await.unwrap();
+    r.h.send(set_source(3, "focus")).await.unwrap();
+    assert!(!r.sim.is_playing());
+    assert_eq!(r.sim.context_uri().as_deref(), Some("spotify:playlist:other"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_that_could_not_start_starts_when_spotify_plays_again() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 10, 1, None))).await.unwrap();
+    // Spotify is closed when the recharge block begins, and the person presses
+    // pause while dialedin is still trying.
+    r.until(30 * 60, |_| r.elapsed() >= 24 * MIN + 20_000).await;
+    r.sim.drop_devices();
+    r.until(60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    r.secs(3).await;
+    let _ = r.h.send(Command::Pause).await;
+    r.sim.clear_log();
+    r.secs(30).await;
+    assert!(r.sim.log().iter().all(|l| !l.starts_with("play")), "no more tries after the pause: {:?}", r.sim.log());
+    // Spotify is opened again and plays what it had. The block's own music takes over.
+    r.sim.wake_device();
+    r.until(30, |_| r.sim.context_uri().as_deref() == Some("spotify:playlist:recharge")).await;
+    assert!(r.sim.is_playing());
 }
 
 #[tokio::test(start_paused = true)]
