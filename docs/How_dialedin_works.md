@@ -4,23 +4,23 @@ dialedin: a minimalist [pomodoro timer](https://en.wikipedia.org/wiki/Pomodoro_T
 
 ## **Pomo \= Focus Block \+ Recharge Block**
 
-When each Block has its own distinct sound, you know what to do when the music changes
+When each Block has its own distinct sound, you know exactly what to do when the music changes
 
-## **Day \= Pomo⁺**
+## **Schedule \= Pomo⁺**
 
-Pomodoros should work around your Day so you can be optimally productive. Your Day is a set number of Pomos that will end either when: you complete all your Pomos; or, you specify your ending time
+Schedule is a set number of Pomos that will end either when: you complete all your Pomos; or, you specify your ending time
 
-At the very end of your Day, the music will gradually fade and an optional bell will ring
+At the very end of your session, the music will gradually fade and an optional bell will ring
 
 ## **Timer & Sound**
 
 The Timer keeps going even if you pause your music. You’ll also see a Timer of your current active Block in your menu bar
 
-During your current active Focus Block, you may only ⏮️⏯️⏭️ but the current Sound is locked-in in dialedin. During Recharge Blocks, you may make adjustments to current or upcoming Sounds
+During your current active Focus Block, you may only ⏮️⏯️⏭️ but the current Sound is locked-in in dialedin. During Recharge Blocks, you may adjust the current or upcoming music
 
-Within each Block, dialedin may reorder the queue so the current Block ends *roughly* on time. Keep in mind the next Block starts playing when its time comes. This is intentional to be a gentle reminder to Recharge or to Focus
+Within each Block, dialedin may reorder the queue so the current Block ends *roughly* on time. Keep in mind the next Block starts playing when its time comes, even if paused. This is intentional to be a gentle reminder to Recharge or to Focus
 
-## **Pomo Presets & Philosophy of Time**
+## **Pomo Presets**
 
 Right-click to change a preset but we recommend sticking with our three  
 	  
