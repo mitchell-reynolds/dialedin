@@ -8,7 +8,7 @@ Built for builders, entrepreneurs, researchers, and creatives who love music and
 
 **Instead, get _dialedin_**
 
-![dialedin](docs/screenshots/sample_for_readme.png)
+<img src="docs/screenshots/sample_for_readme.png" alt="dialedin" width="1000" />
 
 ## Download
 
