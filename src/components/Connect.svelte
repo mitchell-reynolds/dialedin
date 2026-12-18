@@ -38,12 +38,10 @@
   <div class="drag" data-tauri-drag-region></div>
   <div class="intro">
     <Brand size={34} />
-    <h1>Two playlists.<br />One timer.</h1>
+    <h1>Focus<br />Recharge</h1>
     <p>
-      Focus to one soundtrack, recharge to another. dialedin switches the music when a block ends, on a song boundary, so you
-      never need an alarm to know it is time to stop.
+      a minimalist pomodoro timer playing your favorite focus music & recharging sounds, inspired by deep work principles
     </p>
-    <div class="sample"><Signature pomo={SAMPLE} size={64} /><span>45 minutes of focus,<br />15 minutes of recharge.</span></div>
   </div>
 
   <div class="setup">
@@ -55,35 +53,33 @@
         <button class="btn quiet" onclick={() => call("auth.cancel")}>Cancel</button>
       </div>
     {:else}
-      <h2>Connect Spotify</h2>
+      <h2>One-time Spotify Setup</h2>
       <p class="muted">
-        Spotify asks every personal app to use its own key, so setup takes about two minutes, once. You need Spotify
-        Premium.
+        Quick & easy. Requires Spotify Premium.
       </p>
       <ol>
         <li>
-          <span>Open the Spotify developer dashboard and create an app. Any name works. Tick <b>Web API</b>.</span>
-          <button class="btn" onclick={() => call("app.open", { url: DASHBOARD })}>Open the dashboard</button>
+          <span>Agree to Spotify developer terms then create a Spotify app<br />Select <b>Web API</b></span>
+          <button class="btn" onclick={() => call("app.open", { url: DASHBOARD })}>Open Spotify for Developers</button>
         </li>
         <li>
-          <span>Paste this as the app's Redirect URI.</span>
+          <span>Paste as your new app's Redirect URI.<br />This allows dialedin to locally connect to your Spotify macOS app</span>
           <button class="code selectable" onclick={() => copy(st.redirect_uri, "redirect URI")} title="Copy">
             {st.redirect_uri}<Icon name="copy" size={14} />
           </button>
         </li>
         <li>
-          <span>Copy the app's Client ID from its settings and paste it here.</span>
-          <input class="field" bind:value={clientId} placeholder="Client ID, 32 characters" spellcheck="false" autocomplete="off" aria-label="Spotify Client ID" />
+          <span>Copy the app's <b>Client ID</b> from its settings and paste below</span>
+          <input class="field" bind:value={clientId} placeholder="Client ID, 32 characters, renews once per year" spellcheck="false" autocomplete="off" aria-label="Spotify Client ID" />
         </li>
       </ol>
       {#if st.auth_error}<p class="err">{st.auth_error}</p>{/if}
       <div class="row">
-        <button class="btn primary big" disabled={busy || clientId.trim().length < 16} onclick={connect}>Connect to Spotify</button>
-        <button class="btn big quiet" onclick={() => call("demo.start", { rate: 30 })}>Try it without an account</button>
+        <button class="btn primary big" disabled={busy || clientId.trim().length < 16} onclick={connect}>Connect Spotify</button>
+        <button class="btn big quiet" onclick={() => call("demo.start", { rate: 30 })}>Demo app</button>
       </div>
       <p class="fine">
-        Sign-in happens on spotify.com. dialedin never sees your password and stores only the access tokens Spotify issues,
-        on this Mac. The demo uses simulated music at 30x speed and makes no sound.
+        Sign-in happens on spotify.com. dialedin never sees your password. This completely local app stores access tokens Spotify issues only on your Mac. 
       </p>
     {/if}
   </div>
