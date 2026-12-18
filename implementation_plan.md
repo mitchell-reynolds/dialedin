@@ -1,5 +1,30 @@
 # dialedin 1.0.0: save points and plan
 
+## Save point 2026-12-18, later: the Web API again, links kept, new Session and Schedule pages
+
+**The save point under this one (Spotify by AppleScript) is superseded.** The engine is the Web API engine of `45ce18e` again: sign-in with a Client ID, the library, the queue, devices. Kept from the AppleScript work: music added by a pasted link (`spotify/link.rs`, the Links tab on the Spotify page), Silence for a Recharge Block, the 200 ms pause before the bell, the demo's own `demo.json`.
+
+**Built**, in one pull request on `claude/stoic-lovelace-pfpi2o`
+
+- How it works is `docs/How_dialedin_works.md`, shown word for word (`src/lib/markdown.ts`, `HowItWorks.svelte`). `CLAUDE.md` says the file is never edited; `npm run e2e` checks the dialog against it.
+- Session page: with no session, two zeros and one box that leads to a new schedule. Running: a click on the second number goes to the next block, a right-click on the timer offers +5min and -5min, a plus at the end of the bar adds a pomo. No buttons for those any more.
+- Schedules: a new one is made on its own page (`SchedulePage.svelte`, listed under Schedules as "New schedule") and named when it is saved. A saved one is frozen until Edit. Each schedule has its own optional ending time (`Schedule.ends_at`); a session has one only when its schedule does.
+- Engine: during a Focus Block pomos can be added, not moved or removed, and no music changes. With an ending time the last block is no longer padded: when the time is out of reach the pomos keep their length and the session ends early (`timeline::scale_for`). `Extend` takes minutes off as well as adding them. An open Spotify app is left as it is when a session starts (`launch_spotify_app` asks `pgrep` first).
+- Download: `.github/workflows/release.yml` builds the .dmg on every push to `main` and publishes it under a fixed name, so `releases/latest/download/dialedin.dmg` is always the newest. Still ad hoc signed, not notarized.
+- Uninstall: a button in Settings (`crates/dialedin-core/src/uninstall.rs`, `src-tauri/src/uninstall.rs`) removes what dialedin saved under `~/Library` for both identifiers it has had, moves the app to the Trash and quits.
+- The window can be 640 by 440. The two numbers scale with it.
+
+**Checked, on Linux only**
+
+`cargo fmt --check`, `cargo clippy -D warnings` (core, dev server and the Tauri shell), `cargo test -p dialedin-core`, `npm run check`, `npm run build`, `npm run e2e`, `npm run e2e:devices`.
+
+**Nothing ran on a Mac. To try there**
+
+- The .dmg from the pull request's Release run: first launch (Open Anyway), sign-in, a session on the real Spotify.
+- Starting a session with Spotify already open: it must stay where it is, behind.
+- Uninstall: the folders under `~/Library` are gone afterwards, the app is in the Trash, and the next install starts at the Connect screen.
+- A pasted link to one of Spotify's own playlists: it plays, and its name shows.
+
 ## Save point 2026-12-18: Spotify by AppleScript (handoff, docs still open)
 
 Asked for after the first Mac test of 1.0.0: control the Spotify app by AppleScript and `spotify:` links in place of the Web API; a 200 ms pause before the last bell; a Silence choice for the Recharge Block; the pointer over the Redirect URI box; schedules that were saved over one another.

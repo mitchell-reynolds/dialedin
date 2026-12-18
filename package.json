@@ -11,7 +11,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
     "demo": "cargo run -p dialedin-devserver -- --demo 30 --static dist",
-    "e2e": "node e2e/run.mjs"
+    "e2e": "node e2e/run.mjs",
+    "e2e:devices": "node e2e/devices.mjs"
   },
   "dependencies": {
     "@fontsource-variable/bodoni-moda": "^5.3.1",

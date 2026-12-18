@@ -1,19 +1,28 @@
 name: Release
 
-# Builds the macOS app. Runs when a version tag (v*) is pushed or when
-# started by hand from the Actions tab. macOS runners are billed at a higher
-# rate on private repositories, which is why this does not run on every push.
+# Builds the macOS app as a .dmg. On main, the build becomes the release for
+# the version in Cargo.toml, so this link always downloads the newest one:
+#
+#   https://github.com/mitchell-reynolds/dialedin/releases/latest/download/dialedin.dmg
+#
+# On a pull request the .dmg is built and kept with the run, and nothing is
+# released: a change that breaks the app is caught before it reaches main.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  macos:
-    name: Build dialedin.app (universal)
+  build:
+    name: Build dialedin.dmg (universal)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,15 +35,33 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      # The one place the engine's tests run on a Mac.
       - run: cargo test -p dialedin-core
       - name: Build
-        run: npm run tauri build -- --target universal-apple-darwin
+        run: |
+          npm run tauri build -- --target universal-apple-darwin
+          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg dialedin.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: dialedin-macos-universal
-          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
-      - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/')
-        run: gh release create "$GITHUB_REF_NAME" target/universal-apple-darwin/release/bundle/dmg/*.dmg --generate-notes --title "dialedin $GITHUB_REF_NAME"
+          name: dialedin-dmg
+          path: dialedin.dmg
+
+  publish:
+    name: Publish as the newest release
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dialedin-dmg
+      - run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          gh release delete "$version" --cleanup-tag --yes || true
+          gh release create "$version" dialedin.dmg --target "$GITHUB_SHA" --latest \
+            --title "dialedin ${version#v}" --notes "Built from ${GITHUB_SHA:0:7}."
         env:
           GH_TOKEN: ${{ github.token }}
