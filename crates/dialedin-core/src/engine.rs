@@ -249,7 +249,6 @@ pub struct SnapshotCore {
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Snapshot {
-    pub seq: u64,
     pub now_ms: i64,
     /// Clock millis per real milli (1 unless demo mode is sped up).
     pub rate: f64,
@@ -418,7 +417,6 @@ pub struct Engine {
     snap_tx: watch::Sender<Arc<Snapshot>>,
     events: broadcast::Sender<EngineEvent>,
     settings: Settings,
-    tol: Tolerance,
     rng: Rng,
     playback: Option<Playback>,
     /// What Spotify will play next, in its own order.
@@ -449,7 +447,6 @@ pub struct Engine {
     devices_at_ms: i64,
     queue_stale: bool,
     backoff_until_ms: i64,
-    seq: u64,
     last_core: Option<SnapshotCore>,
     last_publish_ms: i64,
     stage: Stage,
@@ -470,7 +467,6 @@ pub fn spawn(api: Arc<dyn SpotifyApi>, clock: Clock, settings: Settings) -> Engi
         snap_tx,
         events: events.clone(),
         settings,
-        tol: Tolerance::default(),
         rng: Rng::from_os(),
         playback: None,
         spotify_next: Vec::new(),
@@ -490,7 +486,6 @@ pub fn spawn(api: Arc<dyn SpotifyApi>, clock: Clock, settings: Settings) -> Engi
         devices_at_ms: i64::MIN / 2,
         queue_stale: true,
         backoff_until_ms: 0,
-        seq: 0,
         last_core: None,
         last_publish_ms: 0,
         stage: Stage::Idle,
@@ -1121,7 +1116,7 @@ impl Engine {
             Some(o) => o == PlayOrder::Shuffle,
             None => self.playback.as_ref().map(|p| p.shuffle).unwrap_or(false),
         };
-        let mut req = match source.kind {
+        let req = match source.kind {
             SourceKind::Liked => {
                 let mut uris: Vec<String> = self.liked_tracks().await?.iter().map(|t| t.uri.clone()).collect();
                 if let Some(u) = &track_uri
@@ -1142,9 +1137,6 @@ impl Engine {
                 r
             }
         };
-        if source.kind == SourceKind::Artist {
-            req.offset = None;
-        }
         self.play_with_fallback(req).await?;
         if order.is_some() {
             let _ = self.api.set_shuffle(shuffle).await;
@@ -1384,7 +1376,7 @@ impl Engine {
         let nominal = s.spec().nominal_ms;
         let later: i64 = s.phases[s.idx + 1..].iter().map(|p| p.spec.nominal_ms).sum();
         s.target_ms = timeline::target_end(now, nominal, later, s.anchor_ms);
-        s.window = self.tol.window(s.target_ms - now);
+        s.window = Tolerance::default().window(s.target_ms - now);
         s.phases[s.idx].start_ms = Some(now);
         s.ending = Ending::Open;
         self.start_music(s, None).await?;
@@ -2016,9 +2008,8 @@ impl Engine {
         {
             return;
         }
-        self.seq += 1;
         self.last_publish_ms = now;
         self.last_core = Some(core.clone());
-        let _ = self.snap_tx.send(Arc::new(Snapshot { seq: self.seq, now_ms: now, rate: self.clock.rate(), core }));
+        let _ = self.snap_tx.send(Arc::new(Snapshot { now_ms: now, rate: self.clock.rate(), core }));
     }
 }

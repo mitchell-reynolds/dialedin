@@ -556,7 +556,7 @@ impl App {
                 self.emit_status().await;
                 ok(())
             }
-            "auth.logout" | "demo.stop" => {
+            "auth.logout" => {
                 self.cancel_login();
                 let was_demo = self.0.conn.read().await.as_ref().is_some_and(|c| c.sim.is_some());
                 self.disconnect().await;
@@ -945,14 +945,8 @@ fn app_under_another_name(before: &[Device], now: &[Device], launch: Launch) -> 
 
 /// Open a URL in the default browser.
 pub fn open_in_browser(url: &str) {
-    let result = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    if let Err(e) = result {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    if let Err(e) = std::process::Command::new(opener).arg(url).spawn() {
         tracing::warn!("could not open the browser: {e}");
     }
 }
@@ -978,12 +972,7 @@ pub fn launch_spotify_app() -> Launch {
             }
         };
     }
-    let started = if cfg!(target_os = "windows") {
-        Command::new("cmd").args(["/C", "start", "", "spotify:"]).spawn()
-    } else {
-        Command::new("spotify").spawn()
-    };
-    match started {
+    match Command::new("spotify").spawn() {
         Ok(_) => Launch::Started,
         Err(e) => {
             tracing::warn!("could not start Spotify: {e}");
@@ -1006,7 +995,6 @@ pub fn computer_names() -> Vec<String> {
         names.extend(ask("scutil", &["--get", "ComputerName"]));
         names.extend(ask("scutil", &["--get", "LocalHostName"]));
     }
-    names.extend(std::env::var("COMPUTERNAME").ok());
     names.extend(ask("hostname", &[]).map(|h| h.split('.').next().unwrap_or_default().to_string()));
     names
 }
@@ -1130,7 +1118,7 @@ mod tests {
         assert_eq!(again.rpc("pomos.list", json!({})).await.unwrap().as_array().unwrap().len(), 0);
         again.rpc("demo.start", json!({ "rate": 1 })).await.unwrap();
         assert_eq!(again.rpc("pomos.list", json!({})).await.unwrap().as_array().unwrap().len(), 1);
-        again.rpc("demo.stop", json!({})).await.unwrap();
+        again.rpc("auth.logout", json!({})).await.unwrap();
         assert_eq!(again.rpc("pomos.list", json!({})).await.unwrap().as_array().unwrap().len(), 0);
         assert_eq!(app.rpc("nope", json!({})).await.unwrap_err().code, "unknown_method");
         std::fs::remove_dir_all(&dir).unwrap();

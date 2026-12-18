@@ -164,8 +164,6 @@ impl Playback {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct QueueView {
     #[serde(default)]
-    pub current: Option<Track>,
-    #[serde(default)]
     pub upcoming: Vec<Track>,
 }
 
@@ -261,7 +259,6 @@ pub struct PlayRequest {
     pub context_uri: Option<String>,
     pub uris: Option<Vec<String>>,
     pub offset: Option<Offset>,
-    pub position_ms: Option<i64>,
 }
 
 impl PlayRequest {

@@ -19,13 +19,12 @@ const API: &str = "https://api.spotify.com/v1";
 pub struct HttpSpotify {
     http: reqwest::Client,
     tokens: Arc<TokenSource>,
-    base: String,
     me_id: Mutex<Option<String>>,
 }
 
 impl HttpSpotify {
     pub fn new(http: reqwest::Client, tokens: Arc<TokenSource>) -> Self {
-        HttpSpotify { http, tokens, base: API.to_string(), me_id: Mutex::new(None) }
+        HttpSpotify { http, tokens, me_id: Mutex::new(None) }
     }
 
     async fn request(
@@ -38,7 +37,7 @@ impl HttpSpotify {
         let mut refreshed = false;
         loop {
             let token = self.tokens.access_token().await?;
-            let mut rb = self.http.request(method.clone(), format!("{}{}", self.base, path)).bearer_auth(token);
+            let mut rb = self.http.request(method.clone(), format!("{API}{path}")).bearer_auth(token);
             if !query.is_empty() {
                 rb = rb.query(query);
             }
@@ -246,8 +245,6 @@ struct RDevices {
 
 #[derive(Deserialize, Default)]
 struct RQueue {
-    #[serde(default)]
-    currently_playing: Option<RTrack>,
     #[serde(default)]
     queue: Vec<Option<RTrack>>,
 }
@@ -480,26 +477,8 @@ fn paged<R, T>(p: RPage<R>, offset: u32, f: impl Fn(R) -> Option<T>) -> Page<T> 
     Page { total: p.total.unwrap_or(items.len() as u32), offset: off, next, items }
 }
 
-pub fn parse_playback(json: &str) -> Option<Playback> {
-    serde_json::from_str::<RPlayback>(json).ok().and_then(playback)
-}
-
-pub fn parse_queue(json: &str) -> QueueView {
-    let q: RQueue = serde_json::from_str(json).unwrap_or_default();
-    QueueView {
-        current: q.currently_playing.and_then(track),
-        upcoming: q.queue.into_iter().flatten().filter_map(track).collect(),
-    }
-}
-
-pub fn parse_playlists(json: &str, me: Option<&str>) -> Page<PlaylistSummary> {
-    let p: RPage<RPlaylist> = serde_json::from_str(json).unwrap_or_default();
-    paged(p, 0, |x| playlist(x, me))
-}
-
-pub fn parse_playlist_tracks(json: &str) -> Page<Track> {
-    let p: RPage<REntry> = serde_json::from_str(json).unwrap_or_default();
-    paged(p, 0, entry_track)
+fn queue_view(q: RQueue) -> QueueView {
+    QueueView { upcoming: q.queue.into_iter().flatten().filter_map(track).collect() }
 }
 
 fn entry_track(e: REntry) -> Option<Track> {
@@ -539,11 +518,7 @@ impl SpotifyApi for HttpSpotify {
 
     async fn queue(&self) -> Result<QueueView> {
         let r: Option<RQueue> = self.get("/me/player/queue", &[]).await?;
-        let r = r.unwrap_or_default();
-        Ok(QueueView {
-            current: r.currently_playing.and_then(track),
-            upcoming: r.queue.into_iter().flatten().filter_map(track).collect(),
-        })
+        Ok(queue_view(r.unwrap_or_default()))
     }
 
     async fn devices(&self) -> Result<Vec<Device>> {
@@ -571,9 +546,6 @@ impl SpotifyApi for HttpSpotify {
                 body.insert("offset".into(), json!({ "uri": u }));
             }
             None => {}
-        }
-        if let Some(p) = req.position_ms {
-            body.insert("position_ms".into(), json!(p));
         }
         let query: Vec<(&str, String)> = req.device_id.iter().map(|d| ("device_id", d.clone())).collect();
         let body = (!body.is_empty()).then_some(Value::Object(body));
@@ -723,6 +695,18 @@ impl SpotifyApi for HttpSpotify {
 mod tests {
     use super::*;
 
+    fn parse_playback(json: &str) -> Option<Playback> {
+        serde_json::from_str::<RPlayback>(json).ok().and_then(playback)
+    }
+
+    fn parse_playlists(json: &str, me: Option<&str>) -> Page<PlaylistSummary> {
+        paged(serde_json::from_str::<RPage<RPlaylist>>(json).unwrap(), 0, |x| playlist(x, me))
+    }
+
+    fn parse_playlist_tracks(json: &str) -> Page<Track> {
+        paged(serde_json::from_str::<RPage<REntry>>(json).unwrap(), 0, entry_track)
+    }
+
     #[test]
     fn playback_maps_device_track_and_modes() {
         let json = r#"{
@@ -802,12 +786,10 @@ mod tests {
 
     #[test]
     fn queue_and_search_tolerate_nulls() {
-        let q = parse_queue(
-            r#"{"currently_playing":{"id":"a","uri":"spotify:track:a","name":"A","duration_ms":5},
+        let json = r#"{"currently_playing":{"id":"a","uri":"spotify:track:a","name":"A","duration_ms":5},
                 "queue":[{"id":"b","uri":"spotify:track:b","name":"B","duration_ms":6},null,
-                         {"uri":"spotify:episode:e","name":"Ep","duration_ms":7,"show":{"id":"s","name":"Show"}}]}"#,
-        );
-        assert_eq!(q.current.unwrap().id, "a");
+                         {"uri":"spotify:episode:e","name":"Ep","duration_ms":7,"show":{"id":"s","name":"Show"}}]}"#;
+        let q = queue_view(serde_json::from_str(json).unwrap());
         assert_eq!(q.upcoming.len(), 2);
         assert_eq!(q.upcoming[1].artists[0].name, "Show");
         assert_eq!(q.upcoming[1].id, "e");

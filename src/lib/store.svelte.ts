@@ -19,7 +19,7 @@ import type {
   Status,
 } from "./types";
 
-export interface Toast {
+interface Toast {
   id: number;
   level: "info" | "error";
   message: string;
@@ -28,7 +28,7 @@ export interface Toast {
 /** Choosing music for a side of the pomo being edited, or for block `index` of the running session. */
 export type Picking = { side: PhaseKind } & ({ target: "editor" } | { target: "session"; index: number });
 
-export interface Editor {
+interface Editor {
   /** Without an id until it is saved. */
   pomo: Pomo;
   /** Whether the pomo, once saved, is added where it was asked for: the schedule on the page, or the session. */

@@ -136,7 +136,6 @@ export interface SessionView {
 }
 
 export interface Snapshot {
-  seq: number;
   now_ms: number;
   rate: number;
   playback: Playback | null;

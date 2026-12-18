@@ -269,12 +269,7 @@ mod tests {
         let dir = tmp();
         let s = Store::load(&dir);
         assert!(s.load_tokens().is_none());
-        let t = Tokens {
-            access_token: "a".into(),
-            refresh_token: Some("r".into()),
-            expires_at_ms: 5,
-            scope: String::new(),
-        };
+        let t = Tokens { access_token: "a".into(), refresh_token: Some("r".into()), expires_at_ms: 5 };
         s.save_tokens(&t).unwrap();
         assert_eq!(s.load_tokens(), Some(t));
         #[cfg(unix)]

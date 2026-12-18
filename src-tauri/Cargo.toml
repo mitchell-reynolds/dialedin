@@ -15,7 +15,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 dialedin-core = { path = "../crates/dialedin-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

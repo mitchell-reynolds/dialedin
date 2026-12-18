@@ -13,7 +13,6 @@
     title,
     onclick,
     carried = null,
-    end,
     actions,
   }: {
     /** The figure at the start: a pomo's minutes, a schedule's shape. */
@@ -23,8 +22,6 @@
     title?: string;
     onclick: () => void;
     carried?: Ref | null;
-    /** At the end of the row's own button, such as a plus. */
-    end?: Snippet;
     /** Buttons of their own, after the row's. */
     actions?: Snippet;
   } = $props();
@@ -37,7 +34,6 @@
       <span class="name truncate">{name}</span>
       {#if sub}<span class="sub truncate">{sub}</span>{/if}
     </span>
-    {#if end}{@render end()}{/if}
   </button>
   {#if actions}<span class="actions">{@render actions()}</span>{/if}
 </div>

@@ -5,8 +5,6 @@
 //! the time left, a window that hides instead of quitting, the bell, and the
 //! uninstall.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod bell;
 mod tray;
 mod uninstall;

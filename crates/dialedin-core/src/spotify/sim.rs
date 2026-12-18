@@ -38,7 +38,6 @@ struct State {
     liked: Vec<Track>,
     by_uri: HashMap<String, Track>,
     devices: Vec<Device>,
-    premium: bool,
 
     ctx_uri: Option<String>,
     ctx_tracks: Vec<Track>,
@@ -115,7 +114,6 @@ impl Sim {
                         is_restricted: false,
                     },
                 ],
-                premium: true,
                 ctx_uri: None,
                 ctx_tracks: Vec::new(),
                 order: Vec::new(),
@@ -229,10 +227,6 @@ impl Sim {
     /// Spotify's desktop app did this for some weeks in 2026.
     pub fn break_lists(&self) {
         self.st.lock().unwrap().lists_broken = true;
-    }
-
-    pub fn set_premium(&self, premium: bool) {
-        self.st.lock().unwrap().premium = premium;
     }
 
     /// Remove every device, as if Spotify was closed everywhere.
@@ -402,9 +396,6 @@ impl State {
     }
 
     fn require_player(&self) -> Result<usize> {
-        if !self.premium {
-            return Err(SpotifyError::PremiumRequired);
-        }
         self.active().ok_or(SpotifyError::NoDevice)
     }
 
@@ -508,7 +499,7 @@ impl SpotifyApi for Sim {
     }
 
     async fn queue(&self) -> Result<QueueView> {
-        self.with("", |st, _| Ok(QueueView { current: st.current.clone(), upcoming: st.upcoming(20) }))
+        self.with("", |st, _| Ok(QueueView { upcoming: st.upcoming(20) }))
     }
 
     async fn devices(&self) -> Result<Vec<Device>> {
@@ -517,9 +508,6 @@ impl SpotifyApi for Sim {
 
     async fn transfer(&self, device_id: &str, play: bool) -> Result<()> {
         self.with(&format!("transfer {device_id}"), |st, _| {
-            if !st.premium {
-                return Err(SpotifyError::PremiumRequired);
-            }
             if !st.devices.iter().any(|d| d.id == device_id) {
                 return Err(SpotifyError::NoDevice);
             }
@@ -542,9 +530,6 @@ impl SpotifyApi for Sim {
             _ => "play".to_string(),
         };
         self.with(&label, |st, _| {
-            if !st.premium {
-                return Err(SpotifyError::PremiumRequired);
-            }
             if let Some(id) = &req.device_id {
                 if let Some((_, error)) = st.jammed.as_ref().filter(|(jammed, _)| jammed == id) {
                     return Err(error.clone());
@@ -580,11 +565,9 @@ impl SpotifyApi for Sim {
                 st.ctx_tracks = tracks;
                 st.build_order(start);
                 st.current = Some(st.order[st.ctx_pos].clone());
-                st.pos_ms = req.position_ms.unwrap_or(0).max(0);
+                st.pos_ms = 0;
             } else if st.current.is_none() {
                 return Err(SpotifyError::Api { status: 404, message: "Nothing to resume".into() });
-            } else if let Some(p) = req.position_ms {
-                st.pos_ms = p.max(0);
             }
             st.playing = true;
             Ok(())
@@ -1014,7 +997,7 @@ mod tests {
         s.set_repeat(RepeatMode::Context).await.unwrap();
         s.play(PlayRequest::context("spotify:playlist:recharge")).await.unwrap();
         let q = s.queue().await.unwrap();
-        assert_eq!(q.current.unwrap().id, "t4");
+        assert_eq!(s.current_uri().unwrap(), "spotify:track:t4");
         assert_eq!(q.upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t5", "t4", "t5"]);
         tokio::time::advance(Duration::from_secs(125)).await;
         assert_eq!(s.current_uri().unwrap(), "spotify:track:t4");

@@ -62,8 +62,6 @@ pub struct Tokens {
     #[serde(default)]
     pub refresh_token: Option<String>,
     pub expires_at_ms: i64,
-    #[serde(default)]
-    pub scope: String,
 }
 
 #[derive(Clone, Debug)]
@@ -159,8 +157,6 @@ struct TokenResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     expires_in: Option<i64>,
-    #[serde(default)]
-    scope: Option<String>,
 }
 
 async fn token_request(
@@ -200,7 +196,6 @@ pub fn parse_tokens(body: &str, old_refresh: Option<&str>, now_ms: i64) -> Resul
         // Spotify only sometimes rotates the refresh token.
         refresh_token: t.refresh_token.or_else(|| old_refresh.map(str::to_string)),
         expires_at_ms: now_ms + t.expires_in.unwrap_or(3600) * 1000,
-        scope: t.scope.unwrap_or_default(),
     })
 }
 
