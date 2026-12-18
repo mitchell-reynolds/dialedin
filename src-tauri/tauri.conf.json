@@ -15,8 +15,8 @@
         "title": "dialedin",
         "width": 1180,
         "height": 760,
-        "minWidth": 940,
-        "minHeight": 620,
+        "minWidth": 640,
+        "minHeight": 440,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "backgroundColor": "#141413"
@@ -36,8 +36,7 @@
     "resources": ["resources/bell.wav"],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "signingIdentity": "-",
-      "entitlements": "./Entitlements.plist"
+      "signingIdentity": "-"
     }
   }
 }

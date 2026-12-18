@@ -2,19 +2,21 @@
 //!
 //! All behavior lives in `dialedin-core`. This file only adapts it to the
 //! desktop: one `rpc` command, one event channel, a menu bar item that shows
-//! the time left, a window that hides instead of quitting, and the bell.
+//! the time left, a window that hides instead of quitting, the bell, and the
+//! uninstall.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bell;
 mod tray;
+mod uninstall;
 
-use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, launch_spotify_app, open_link};
+use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, computer_names, launch_spotify_app, open_in_browser};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::broadcast::error::RecvError;
 
-/// The only command the UI can call. Everything else is inside the core.
+/// What the UI calls. Everything but the uninstall is inside the core.
 #[tauri::command]
 async fn rpc(
     core: tauri::State<'_, App>,
@@ -49,8 +51,9 @@ fn main() {
             let data_dir = app.path().app_data_dir()?;
             let core = App::new(AppOptions {
                 data_dir,
-                open_url: Arc::new(open_link),
+                open_url: Arc::new(open_in_browser),
                 launch_spotify: Arc::new(launch_spotify_app),
+                computer_names: computer_names(),
                 describe: None,
                 platform: std::env::consts::OS.to_string(),
             });
@@ -73,6 +76,7 @@ fn main() {
                     match &ev {
                         AppEvent::Bell => bell::ring(bell_path.as_deref()),
                         AppEvent::Snapshot { snapshot } => state.set(Some(snapshot.clone())),
+                        AppEvent::Status { status } if status.connection != "connected" => state.set(None),
                         _ => {}
                     }
                     let _ = handle.emit("dialedin-event", &ev);
@@ -100,7 +104,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![rpc])
+        .invoke_handler(tauri::generate_handler![rpc, uninstall::uninstall])
         .build(tauri::generate_context!())
         .expect("failed to start dialedin");
 

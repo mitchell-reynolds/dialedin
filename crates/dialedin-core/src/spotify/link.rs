@@ -1,10 +1,11 @@
-//! Naming music without an account: Spotify links and `spotify:` URIs.
+//! Music by its link: Spotify links and `spotify:` URIs.
 //!
-//! The Spotify app cannot be asked what is in a library. A person copies a
-//! link in Spotify (Share, Copy link) and pastes it into dialedin. The link
-//! says what it is and gives its id; that makes the URI the app plays. The
-//! name and the cover come from Spotify's public oEmbed address, which needs
-//! no sign-in. Without a connection the music still plays; it only has a
+//! The playlists Spotify makes itself are in nobody's library and in no
+//! search an app like this one can run. A person copies a link in Spotify
+//! (Share, Copy link) and pastes it into dialedin. The link says what it is
+//! and gives its id; that makes the URI Spotify plays. The name and the cover
+//! come from Spotify's public oEmbed address, which answers for those
+//! playlists too. Without an answer the music still plays; it only has a
 //! plain name until it is added again.
 
 use crate::model::{Source, SourceKind};
@@ -26,7 +27,7 @@ impl Link {
         }
     }
 
-    /// What the Spotify app is told to play, and what opens it there.
+    /// What Spotify is told to play.
     pub fn uri(&self) -> String {
         format!("spotify:{}:{}", self.word(), self.id)
     }
@@ -43,7 +44,14 @@ impl Link {
             SourceKind::Artist => ("Spotify artist", "Artist"),
             _ => ("Spotify playlist", "Playlist"),
         };
-        Source { uri: self.uri(), kind: self.kind, name: name.into(), image_url: None, subtitle: Some(subtitle.into()) }
+        Source {
+            uri: self.uri(),
+            kind: self.kind,
+            name: name.into(),
+            image_url: None,
+            subtitle: Some(subtitle.into()),
+            total: None,
+        }
     }
 }
 
@@ -97,11 +105,6 @@ fn parse_one(word: &str) -> Result<Link, Option<&'static str>> {
         }
         _ => Err(Some(NOT_A_LINK)),
     }
-}
-
-/// The link for a URI dialedin holds, if it is one that can be opened on the web.
-pub fn of_uri(uri: &str) -> Option<Link> {
-    uri.starts_with("spotify:").then(|| parse_one(uri).ok()).flatten()
 }
 
 /// What oEmbed tells about a link.
@@ -167,8 +170,6 @@ mod tests {
         assert_eq!(parse("https://open.spotify.com/artist/0abc").unwrap().kind, SourceKind::Artist);
         assert_eq!(playlist.uri(), format!("spotify:playlist:{ID}"));
         assert_eq!(playlist.url(), format!("https://open.spotify.com/playlist/{ID}"));
-        assert_eq!(of_uri(&playlist.uri()), Some(playlist));
-        assert_eq!(of_uri("dialedin:liked"), None);
     }
 
     #[test]
