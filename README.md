@@ -6,7 +6,7 @@ We believe your pomodoro timer should enhance your ability to get into repeatabl
 
 Built for builders, entrepreneurs, researchers, and creatives who love music and want to minimize stress & distractions. Throw away your pesky physical alarms that startle and tuck your phone away that's tempting distraction. 
 
-**Instead, get _dialedin_ **
+**Instead, get _dialedin_**
 
 ![A Focus Block in dialedin](docs/screenshots/focus.png)
 
