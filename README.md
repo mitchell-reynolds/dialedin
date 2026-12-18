@@ -8,19 +8,20 @@ Built for builders, entrepreneurs, researchers, and creatives who love music and
 
 **Instead, get _dialedin_**
 
-![A Focus Block in dialedin](docs/screenshots/focus.png)
+![dialedin](docs/screenshots/sample_for_readme.png)
 
 ## Download
 
 [Download the latest version](https://github.com/mitchell-reynolds/dialedin/releases/latest/download/dialedin.dmg)
 
-*Not notarized by Apple so macOS blocks the first launch*
+*If blocked by Apple, Settings > Privacy & Security > Security (scroll down) > "dialedin" Open Anyway*
 
 ### Requirements 
 
 - macOS 11+
 - Spotify Premium & the Spotify macOS app
    - Spotify Client ID, free & a quick one time setup walkthrough in dialedin on creating your own personal Spotify app. No data is ever shared with us.
+   - Note, dialedin only controls the Spotify app. It is not a replacement. 
 - [Rust](https://rustup.rs) 1.92+, [Node](https://nodejs.org/en/download) 20.19+, 22.12+, or 24+, & the Xcode command line tools (`xcode-select --install`).
 
 ## How it works
@@ -45,7 +46,7 @@ Within each Block, dialedin may reorder the queue so the current Block ends *rou
 
 ### **Pomo Presets**
 
-Right-click to change a preset but we recommend sticking with our three  
+Right-click to change a preset but we recommend sticking with our three
 	  
 The [Maker Schedule, Manager Schedule](https://www.paulgraham.com/makersschedule.html) is for faster cycle times frequently present in startup or professional environments. Deep Work is our research-backed suggestion for your most demanding tasks
 
@@ -58,7 +59,11 @@ cd dialedin
 open target/release/bundle/macos/dialedin.app
 ```
 
-## Text intended to be human-read
+### Uninstall 
+To uninstall, open Settings in dialedin & choose **Uninstall** which will remove everything locally.
+To take back dialedin's access on Spotify's side as well, remove the app at <https://www.spotify.com/account/apps/>.
+
+## Resources intended to be human-read
 
 | Text | File |
 | --- | --- |
@@ -74,10 +79,8 @@ The longer write-up is in [docs/DESIGN.md](docs/DESIGN.md).
 - Signed & notarized release builds. (Blocker: Requires monetary investment and an uncertain legal landscape)
 - History: what you focused on & for how long. (Blocker: Persistent data storage solution on local vs hosted. Hosting is user data and uncertain legal landscape)
 
-### Uninstall 
-To uninstall, open Settings in dialedin & choose **Uninstall** which will remove everything locally.
-To take back dialedin's access on Spotify's side as well, remove the app at <https://www.spotify.com/account/apps/>.
-
 ## License
 
-MIT. See [LICENSE](LICENSE). dialedin is not affiliated with Spotify.
+MIT. See [LICENSE](LICENSE). 
+
+dialedin is not affiliated with Spotify.
