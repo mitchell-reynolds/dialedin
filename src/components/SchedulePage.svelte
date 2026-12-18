@@ -6,7 +6,7 @@
   import { rpc } from "../lib/backend";
   import { dropzone } from "../lib/carry.svelte";
   import { addPomoMenu, addTo, app, changing, deleteSchedule, editPomo, editSchedule, planOf, pomosOf, rearrange, refOf, saveSchedule, setEndsAt } from "../lib/store.svelte";
-  import { clock, countdown, nextClockTime, span } from "../lib/time";
+  import { clock, countdown, minutes, nextClockTime, span } from "../lib/time";
   import type { Preview } from "../lib/types";
   import PomoBar, { type Item } from "./PomoBar.svelte";
   import StartSchedule from "./StartSchedule.svelte";
@@ -32,7 +32,6 @@
   });
   const firstTwo = $derived(items.flatMap((i) => i.blocks).slice(0, 2));
   const total = $derived(pomos.reduce((secs, p) => secs + p.focus.secs + p.recharge.secs, 0));
-  const minutes = (ms: number) => Math.round(ms / 60_000);
 
   // ---- The name, asked for when the schedule is saved ----
 
@@ -53,17 +52,17 @@
   const endsAt = $derived(saved?.ends_at ?? null);
   /** What is in the field while it is no time of day. */
   let typed = $state<string | null>(null);
-  /** How the pomos would run, and the ending time that was worked out for. */
-  let preview = $state<(Preview & { ends_at: string | null }) | null>(null);
+  /** How the pomos would run to an ending time, and which time that was worked out for. */
+  let preview = $state<(Preview & { ends_at: string }) | null>(null);
   const halfMinute = $derived(Math.floor(app.now / 30_000));
 
   $effect(() => {
     // Again every half minute: an ending time leaves less room as time passes.
-    if (!shown || pomos.length === 0) {
+    const ends_at = endsAt;
+    if (!shown || !ends_at || pomos.length === 0) {
       preview = null;
       return;
     }
-    const ends_at = endsAt;
     const plan = planOf({ ...shown, ends_at }, halfMinute * 30_000);
     let stale = false;
     rpc<Preview>("session.preview", { plan })
@@ -75,7 +74,7 @@
   function toggleEnd(on: boolean) {
     typed = null;
     // It starts at the time the pomos would end by themselves.
-    void setEndsAt(id, on ? clock(preview?.end_ms ?? app.now + total * 1000) : null);
+    void setEndsAt(id, on ? clock(app.now + total * 1000) : null);
   }
 
   function typeEnd(text: string) {
@@ -97,7 +96,7 @@
 </script>
 
 {#if shown}
-  <div class="page board" use:dropzone={(ref) => draft && addTo(draft, ref)}>
+  <div class="page board" use:dropzone={draft ? (ref) => addTo(draft, ref) : null}>
     {#if firstTwo.length}
       {@const scale = preview?.scale ?? 1}
       {@const [a, b] = firstTwo}
@@ -109,7 +108,7 @@
       {items}
       label="Schedule"
       hint={draft ? "Click to edit the pomo, hold to move it, drag it down to delete it" : ""}
-      blank={app.pomos.length ? "Click or drag a pomo here" : "Make your first pomo to begin."}
+      blank={!draft ? "" : app.pomos.length ? "Click or drag a pomo here" : "Make your first pomo to begin."}
       onpick={draft ? (at) => editPomo(pomos[at]) : undefined}
       onmove={draft ? (at, to) => rearrange(draft, at, to) : undefined}
       onremove={draft ? (at) => rearrange(draft, at, null) : undefined}
@@ -134,7 +133,7 @@
       {:else if draft}
         <span class="group">
           <button class="btn" onclick={stopChanging}>Cancel</button>
-          <button class="btn" onclick={() => (name = saved.name)}>Save</button>
+          <button class="btn" disabled={pomos.length === 0} onclick={() => (name = saved.name)}>Save</button>
           <button class="btn quiet danger" onclick={() => deleteSchedule(id)}>Delete</button>
         </span>
       {:else}
@@ -144,7 +143,7 @@
       {#if saved}
         <span class="group end">
           <label class="ends">
-            <input type="checkbox" checked={endsAt != null} onchange={(e) => toggleEnd(e.currentTarget.checked)} />
+            <input type="checkbox" checked={endsAt != null} disabled={changed} onchange={(e) => toggleEnd(e.currentTarget.checked)} />
             End at a set time
           </label>
           {#if endsAt != null}
@@ -153,6 +152,7 @@
               class:bad={typed != null}
               value={typed ?? endsAt}
               onchange={(e) => typeEnd(e.currentTarget.value)}
+              disabled={changed}
               inputmode="numeric"
               maxlength="5"
               aria-label="Ending time, in 24-hour time"

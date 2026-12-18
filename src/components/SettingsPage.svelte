@@ -57,7 +57,8 @@
         </span>
         {#if uninstalling}
           <span class="pair">
-            <button class="btn" onclick={() => (uninstalling = false)}>Cancel</button>
+            <!-- svelte-ignore a11y_autofocus -->
+            <button class="btn" autofocus onclick={() => (uninstalling = false)}>Cancel</button>
             <button class="btn danger" onclick={uninstall}>Uninstall and quit</button>
           </span>
         {:else}

@@ -75,13 +75,17 @@
   });
 
   async function more() {
-    if (!tracks?.next) return;
-    const offset = Number(tracks.next);
+    const shown = tracks;
+    if (!shown?.next) return;
+    const offset = Number(shown.next);
     const page =
       kind === "playlist"
         ? await rpc<Page<Track>>("catalog.playlist_tracks", { id, offset })
-        : await rpc<Page<Track>>("library.liked", { offset });
-    tracks = { ...page, items: [...tracks.items, ...page.items] };
+        : kind === "album"
+          ? (await rpc<{ tracks: Page<Track> }>("catalog.album", { id, offset })).tracks
+          : await rpc<Page<Track>>("library.liked", { offset });
+    // Another page, or the same songs asked for twice, came in meanwhile.
+    if (tracks === shown) tracks = { ...page, items: [...shown.items, ...page.items] };
   }
 </script>
 

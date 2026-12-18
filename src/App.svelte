@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { carrying } from "./lib/carry.svelte";
-  import { app, call, init, togglePlay } from "./lib/store.svelte";
+  import { app, call, init, playback, togglePlay } from "./lib/store.svelte";
   import Collection from "./components/Collection.svelte";
   import Connect from "./components/Connect.svelte";
   import HowItWorks from "./components/HowItWorks.svelte";
@@ -32,12 +32,25 @@
     const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
     if (e.code === "Space" && !typing && connected && !(el instanceof HTMLButtonElement)) {
       e.preventDefault();
-      void togglePlay();
+      if (!e.repeat && playback()) void togglePlay();
+    }
+  }
+
+  // The second click of a double click goes to the button the first one was
+  // on. A click that put another button under the pointer did not ask for
+  // that one too.
+  let clicked: Element | null = null;
+  function oneClick(e: MouseEvent) {
+    const button = (e.target as Element | null)?.closest?.("button") ?? null;
+    if (e.detail < 2) clicked = button;
+    else if (button !== clicked) {
+      e.stopPropagation();
+      e.preventDefault();
     }
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onclickcapture={oneClick} />
 
 {#if !app.ready}
   <div class="boot"></div>

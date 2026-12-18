@@ -274,7 +274,8 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   console.log("save the schedule");
   const schedule = async (name) => (await rpc("schedules.list")).find((s) => s.name === name);
   assert((await main.getByRole("textbox").count()) === 0, "nothing asks for a name while the schedule is being made");
-  await button("Save schedule").click();
+  await button("Save schedule").dblclick();
+  assert(await nameBox.isVisible(), "a double click on Save schedule asks for the name once, and does not press what shows up under the pointer");
   await nameBox.fill("Monday");
   await clearToasts();
   await shot("12-name-the-schedule");
@@ -289,7 +290,7 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   assert((await scheduleBar.locator("button:enabled").count()) === 0 && (await cursorOf(pomoAt(1, scheduleBar))) !== "grab", "its pomos are not for pressing or moving");
   await drag(1, 0, 200, undefined, scheduleBar);
   await carry(saved("Email"), board);
-  assert((await count(scheduleBar)) === 2, "dragging changes nothing");
+  assert((await count(scheduleBar)) === 2 && (await board.getAttribute("data-dropzone")) === null, "dragging changes nothing, and the page does not offer itself to a dragged pomo");
   const [e, t, s] = [await button("Edit").boundingBox(), await endAtATime.boundingBox(), await button("Start schedule").boundingBox()];
   assert(e.x < t.x && t.x < s.x && (await main.locator("button:enabled").count()) === 2, "below it: Edit, the ending time, and Start schedule");
   await clearToasts();
@@ -298,13 +299,14 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   console.log("edit a schedule");
   const fixed = async () => [await place(endAtATime), await place(button("Start schedule"))].join(" ");
   const before = await fixed();
-  await button("Edit").click();
-  await button("Delete").waitFor();
+  await button("Edit").dblclick();
+  await sleep(300);
+  assert((await button("Delete").isVisible()) && (await board.getAttribute("data-dropzone")) === "", "Edit opens the schedule to changes, on a double click too");
   assert((await fixed()) === before, "editing adds Save and Delete, and the ending time and Start schedule stay where they were");
   await addFromMenu(/Email/);
   await drag(1, 0, 200, undefined, scheduleBar);
   await shot("14-edit-a-schedule");
-  assert(await button("Start schedule").isDisabled(), "a schedule with changes that are not saved cannot be started");
+  assert((await button("Start schedule").isDisabled()) && (await endAtATime.isDisabled()), "a schedule with changes that are not saved cannot be started, or given an ending time");
   assert((await schedule("Monday")).pomos.join() === order("Iron Hours", "Writing"), "the saved schedule stays as it was meanwhile");
   await button("Cancel").click();
   await eventually(async () => (await scheduleBar.getByRole("button", { name: /Silence/ }).count()) === 1 && (await count(scheduleBar)) === 2, "Cancel drops the changes");
@@ -334,6 +336,9 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await saved("Wednesday").waitFor();
   assert((await rpc("schedules.list")).map((x) => x.name).sort().join() === "Monday,Wednesday", "saving under another name renames the schedule");
   await button("Edit").click();
+  await drag(0, 0, 200, undefined, scheduleBar);
+  await main.getByText("Click or drag a pomo here").waitFor();
+  assert(await button("Save").isDisabled(), "a schedule with no pomos left cannot be saved");
   await button("Delete").click();
   await eventually(async () => (await rpc("schedules.list")).length === 1, "a schedule is deleted from its page, while it is edited");
 
@@ -416,7 +421,8 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   assert((await upNext.locator(".block").count()) === 5 && fifth.y + fifth.height <= view.y + view.height, "Up next lists the five blocks that follow, all in view");
   assert(/Ambient Drift.*Recharge Block, 25 min/s.test(await upNext.locator(".block").first().textContent()), "each with its music, its kind and its length");
   assert((await upNext.getByText("Silence").count()) === 1, "a silent block among them");
-  assert((await main.getByRole("button", { name: /Go to recharge|5 min$|Add pomo$/ }).count()) === 0, "no buttons for the next block, five minutes or another pomo");
+  const pressable = await main.locator("button:not(.block)").evaluateAll((all) => all.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()));
+  assert(/^\d+:\d\d left\. Add or take off 5 minutes \| Go to next Recharge, 25 minutes \| Add a pomo \| End session$/.test(pressable.join(" | ")), `besides the bar there are the two numbers, the plus and End session to press: ${pressable.join(" | ")}`);
   await page.locator("footer").getByText("Iron Hours").first().waitFor();
   await clearToasts();
   await shot("18-focus");
@@ -452,6 +458,11 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await page.keyboard.press("Escape");
   await timeMenu.waitFor({ state: "detached" });
   assert(await now.evaluate((el) => el === document.activeElement), "the keyboard opens the same menu, and Escape gives the timer its focus back");
+  await now.press("Enter");
+  await timeMenu.waitFor();
+  await page.keyboard.press("Tab");
+  await timeMenu.waitFor({ state: "detached" });
+  console.log("  ok  Tab closes the menu on its way on");
 
   console.log("the focus lock");
   for (const i of [0, 1]) await pomoAt(i).locator("button").last().click();
@@ -518,8 +529,10 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await page.setViewportSize({ width: 1180, height: 760 });
 
   console.log("recharge");
-  await next.click();
+  await next.dblclick();
   await until("recharge", (x) => x.session.current === 1 && x.playback?.is_playing && playingFrom(x) === "Ambient Drift");
+  await sleep(500);
+  assert((await rpc("app.snapshot")).session.current === 1, "a double click on the second number goes one block on, not two");
   assert((await next.getAttribute("data-tip")) === "Go to next Focus", "from a Recharge Block the second number goes to the next Focus Block");
   await saved("Email").click();
   await page.getByLabel("Name").waitFor();
@@ -617,7 +630,16 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await page.keyboard.press("Escape");
   await aside.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("heading", { name: "dialedin" }).waitFor();
+  await button("Uninstall").click();
+  assert((await button("Uninstall and quit").isVisible()) && (await button("Cancel").evaluate((el) => el === document.activeElement)), "Uninstall asks once more before anything goes, with the keyboard on Cancel");
+  await page.keyboard.press("Enter");
+  await clearToasts();
+  await button("Uninstall").dblclick();
+  await sleep(300);
+  assert((await button("Uninstall and quit").isVisible()) && (await page.locator(".toast").count()) === 0, "and a double click on Uninstall is no answer");
   await shot("26-settings");
+  await button("Cancel").click();
+  assert((await button("Uninstall and quit").count()) === 0 && (await button("Uninstall").isVisible()), "and Cancel leaves everything as it is");
   await spotifyItem.click();
   await page.getByRole("tab", { name: "Artists" }).click();
   await tile("Anvil Choir").locator(".open").click();

@@ -47,7 +47,7 @@ await run("devices", Number(process.env.DIALEDIN_E2E_PORT ?? 4749), async ({ pag
   await until("music on this Mac", on("sim-mac"), 30_000);
   await menu.waitFor({ state: "detached" });
   await page.getByTitle("Playing on This Mac").waitFor();
-  assert(true, "one click started Spotify here and moved the music");
+  console.log("  ok  one click started Spotify here and moved the music");
   await button.click();
   assert(await checked("This Mac"), "this Mac has the check mark");
   await shot("devices-4-here");

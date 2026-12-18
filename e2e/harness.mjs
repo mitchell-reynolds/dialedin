@@ -33,7 +33,8 @@ export async function run(name, port, checks) {
   mkdirSync(OUT, { recursive: true });
   const base = `http://127.0.0.1:${port}`;
   const dataDir = join(tmpdir(), `dialedin-${name}-${Date.now()}`);
-  const server = spawn("target/debug/dialedin-devserver", ["--port", String(port), "--static", "dist", "--data-dir", dataDir], {
+  // As a Mac: the window then shows Uninstall, which only the Mac app can carry out.
+  const server = spawn("target/debug/dialedin-devserver", ["--port", String(port), "--static", "dist", "--data-dir", dataDir, "--platform", "macos"], {
     stdio: ["ignore", "inherit", "inherit"],
   });
 

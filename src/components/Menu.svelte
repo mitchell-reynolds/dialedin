@@ -31,7 +31,7 @@
 
   function key(e: KeyboardEvent) {
     if (!menu.open) return;
-    if (e.key === "Escape") close();
+    if (e.key === "Escape" || e.key === "Tab") close();
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const items = [...(el?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];

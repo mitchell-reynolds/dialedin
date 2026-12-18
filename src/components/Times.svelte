@@ -39,7 +39,7 @@
     <div class="figure now {kind ?? 'none'}" role="timer">{now}</div>
   {/if}
   {#if then && onnext}
-    <button class="figure then {then.kind}" data-tip="Go to next {next}" aria-label="Go to next {next}, {then.min} minutes" onclick={onnext}>{then.min}:00</button>
+    <button class="figure then {then.kind}" data-tip="Go to next {next}" aria-label="Go to next {next}, {then.min} minutes" onclick={(e) => e.detail < 2 && onnext()}>{then.min}:00</button>
   {:else if then}
     <div class="figure then {then.kind}" role="img" aria-label="Then {then.min} minutes of {then.kind}">{then.min}:00</div>
   {/if}

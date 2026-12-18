@@ -647,8 +647,9 @@ impl App {
             "catalog.album" => {
                 let (api, ..) = self.conn().await?;
                 let id: String = arg(&p, "id")?;
+                let offset: Option<u32> = arg(&p, "offset")?;
                 let album = api.album(&id).await?;
-                let mut tracks = api.album_tracks(&id, 0, 50).await?;
+                let mut tracks = api.album_tracks(&id, offset.unwrap_or(0), 50).await?;
                 for t in &mut tracks.items {
                     if t.image_url.is_none() {
                         t.image_url = album.image_url.clone();
@@ -1179,6 +1180,19 @@ mod tests {
         );
         app.rpc("schedules.delete", json!({ "id": monday["id"] })).await.unwrap();
         assert_eq!(app.rpc("schedules.list", json!({})).await.unwrap().as_array().unwrap().len(), 9);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_albums_later_songs_can_be_asked_for() {
+        let (app, dir) = app();
+        app.rpc("demo.start", json!({ "rate": 1 })).await.unwrap();
+        let id = app.rpc("library.albums", json!({})).await.unwrap()["items"][0]["id"].clone();
+        let all = app.rpc("catalog.album", json!({ "id": id })).await.unwrap();
+        let rest = app.rpc("catalog.album", json!({ "id": id, "offset": 1 })).await.unwrap();
+        assert!(all["tracks"]["items"].as_array().unwrap().len() > 1);
+        assert_eq!(rest["tracks"]["items"][0]["id"], all["tracks"]["items"][1]["id"]);
+        assert_eq!(rest["tracks"]["items"][0]["album"]["id"], id);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

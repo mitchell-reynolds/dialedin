@@ -4,7 +4,7 @@
   import { dropzone } from "../lib/carry.svelte";
   import { menuAt, menuUnder } from "../lib/menu.svelte";
   import { addPomoMenu, addToSession, app, call, editPomo, live, newSchedule, pickFor, rearrangeSession, refOf, runAgain, secsLeft, session } from "../lib/store.svelte";
-  import { clock, countdown, span } from "../lib/time";
+  import { clock, countdown, minutes, span } from "../lib/time";
   import type { PhaseView } from "../lib/types";
   import PomoBar, { type Item } from "./PomoBar.svelte";
   import Times from "./Times.svelte";
@@ -53,7 +53,6 @@
   }
 
   const focusDone = $derived(s?.phases.filter((p) => p.kind === "focus" && p.state === "done").length ?? 0);
-  const minutes = (ms: number) => Math.round(ms / 60_000);
 </script>
 
 {#if s && s.status === "done"}
@@ -66,7 +65,7 @@
     <div class="over"><PomoBar {items} label="Session" /></div>
     <div class="row">
       <button class="btn primary" onclick={() => call("session.dismiss")}>Done</button>
-      <button class="btn" onclick={runAgain}>Run it again</button>
+      <button class="btn" disabled={app.starting} onclick={runAgain}>Run it again</button>
     </div>
   </div>
 {:else if run && cur}

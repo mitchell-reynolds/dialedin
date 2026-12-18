@@ -561,7 +561,6 @@ export async function runAgain() {
   if (!ended) return;
   const ids = [...new Map(ended.phases.map((p) => [p.entry, p.pomo_id])).values()];
   const pomos = ids.flatMap((id) => app.pomos.find((p) => p.id === id) ?? []).map((p) => $state.snapshot(p) as Pomo);
-  await call("session.dismiss");
   await run({ pomos, finish_at_ms: null });
 }
 

@@ -679,6 +679,20 @@ async fn a_start_that_fails_leaves_the_running_session_alone() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_start_that_fails_leaves_the_summary_of_the_last_session() {
+    let r = two_lists();
+    r.h.send(Command::Start(one_pomo(25, 5, 1, None))).await.unwrap();
+    r.until(3600, done).await;
+    r.sim.fail_next(6);
+    r.h.send(Command::Start(one_pomo(25, 5, 1, None))).await.unwrap_err();
+    r.sim.fail_next(0);
+    assert!(done(&r.snap()));
+    let nothing = SessionPlan { pomos: vec![], finish_at_ms: None };
+    assert!(matches!(r.h.send(Command::Start(nothing)).await, Err(EngineError::Invalid(_))));
+    assert!(done(&r.snap()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn pomos_can_be_added_to_a_running_session() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("recharge", true, &a), ("other", true, &a)]);

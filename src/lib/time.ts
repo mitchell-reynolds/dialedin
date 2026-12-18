@@ -23,6 +23,8 @@ export function countdown(secs: number): string {
   return `${secs < 0 ? "+" : ""}${Math.floor(s / 60)}:${pad(s % 60)}`;
 }
 
+export const minutes = (ms: number) => Math.round(ms / 60_000);
+
 /** 45 min, 1 h 30 min, 3 h */
 export function span(secs: number): string {
   const m = Math.round(secs / 60);

@@ -7,15 +7,12 @@
   let { schedule, primary = false, disabled = false }: { schedule: Schedule; primary?: boolean; disabled?: boolean } = $props();
   let asking = $state(false);
 
-  // The second click of a double click lands where the next button appears.
-  function ask(e: MouseEvent) {
-    if (e.detail > 1) return;
+  function ask() {
     if (live()) asking = true;
     else void start(schedule);
   }
 
-  function confirm(e: MouseEvent) {
-    if (e.detail > 1) return;
+  function confirm() {
     asking = false;
     void start(schedule);
   }
@@ -26,7 +23,8 @@
 <span class="start">
   {#if asking}
     <span class="ask" role="alert">This replaces your current session.</span>
-    <button class="btn" onclick={() => (asking = false)}>Cancel</button>
+    <!-- svelte-ignore a11y_autofocus -->
+    <button class="btn" autofocus onclick={() => (asking = false)}>Cancel</button>
     <button class="btn primary" onclick={confirm}>Start new session</button>
   {:else}
     <button class="btn" class:primary disabled={disabled || app.starting} onclick={ask}>
