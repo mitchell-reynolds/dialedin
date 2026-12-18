@@ -239,7 +239,8 @@ try {
   await page.getByLabel("Preset focus minutes").fill("50");
   await page.getByRole("button", { name: "Save preset" }).click();
   await page.getByRole("button", { name: "Maker mode 50/15" }).waitFor();
-  assert((await rpc("app.status")).settings.presets[1].focus_min === 50, "a right-click changes a preset");
+  // The button shows the new numbers at once. The engine has them a moment later.
+  await eventually(async () => (await rpc("app.status")).settings.presets[1].focus_min === 50, "a right-click changes a preset");
 
   await page.getByRole("button", { name: "Focus music" }).click();
   await page.getByText(/Choosing focus music/).waitFor();
