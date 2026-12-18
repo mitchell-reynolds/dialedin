@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { app, cancelPick } from "../lib/store.svelte";
+  import { SILENCE, app, cancelPick, choose } from "../lib/store.svelte";
 </script>
 
 {#if app.picking}
   <div class="pick" class:recharge={app.picking.side === "recharge"}>
-    <span>Choosing <b>{app.picking.side === "focus" ? "focus music" : "recharge sounds"}</b>. Open a playlist, album or artist, or press Use on any tile.</span>
-    <button class="btn" onclick={cancelPick}>Cancel</button>
+    <span>Choosing <b>{app.picking.side === "focus" ? "focus music" : "recharge sounds"}</b>. Press Use on a tile.</span>
+    <span class="choices">
+      {#if app.picking.side === "recharge"}<button class="btn" onclick={() => choose(SILENCE)}>Silence</button>{/if}
+      <button class="btn" onclick={cancelPick}>Cancel</button>
+    </span>
   </div>
 {/if}
 
@@ -19,6 +22,11 @@
     background: var(--select);
     border-bottom: 1px solid rgba(250, 249, 245, 0.55);
     color: var(--text);
+    flex: none;
+  }
+  .choices {
+    display: flex;
+    gap: 8px;
     flex: none;
   }
   b {

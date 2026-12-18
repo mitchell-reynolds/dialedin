@@ -165,7 +165,6 @@ mod tests {
             name: name.into(),
             image_url: None,
             subtitle: None,
-            total: None,
         }
     }
 
@@ -184,6 +183,16 @@ mod tests {
             pomos: entries.iter().flat_map(|(n, f, r, times)| vec![pomo(n, *f, *r); *times as usize]).collect(),
             finish_at_ms: finish,
         }
+    }
+
+    #[test]
+    fn a_silent_recharge_block_is_a_block_like_any_other() {
+        let mut p = pomo("quiet", 25, 5);
+        p.recharge.source = Some(Source::silence());
+        let blocks = expand(&[p]);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[1].source.is_silence());
+        assert_eq!((blocks[1].kind, blocks[1].nominal_ms), (PhaseKind::Recharge, 5 * MIN));
     }
 
     #[test]

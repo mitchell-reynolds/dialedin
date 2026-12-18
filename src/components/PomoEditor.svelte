@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { MAX_SAVED, addToSession, app, closeEditor, deletePomo, live, pickFor, refOf, saveEditor, updateSettings } from "../lib/store.svelte";
-  import type { PhaseKind, Pomo, Preset } from "../lib/types";
+  import { MAX_SAVED, SILENCE, addToSession, app, closeEditor, deletePomo, live, pickFor, refOf, saveEditor, updateSettings } from "../lib/store.svelte";
+  import type { PhaseKind, Pomo, Preset, Source } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Signature from "./Signature.svelte";
@@ -30,6 +30,20 @@
   function usePreset(p: Preset) {
     setMinutes("focus", p.focus_min);
     setMinutes("recharge", p.recharge_min);
+  }
+
+  const silent = $derived(pomo.recharge.source?.kind === "silence");
+  /** What the Recharge Block played before Silence, to put back when Silence is turned off. */
+  let before: Source | null = null;
+
+  function toggleSilence() {
+    const side = pomo.recharge;
+    if (silent) {
+      side.source = before;
+    } else {
+      before = side.source ? $state.snapshot(side.source) : null;
+      side.source = { ...SILENCE };
+    }
   }
 
   // Right-click on a preset opens it for changes.
@@ -111,6 +125,7 @@
   <div class="sides">
     {#each sides as { kind, title, sound }}
       {@const side = pomo[kind]}
+      {@const music = side.source?.kind === "silence" ? null : side.source}
       <section class={kind} class:off={kind === "recharge" && rechargeMin === 0}>
         <div class="row1">
           <h2>{title}</h2>
@@ -133,18 +148,23 @@
           </div>
         </div>
 
-        <button class="slot" class:empty={!side.source} onclick={() => pickFor({ target: "editor", side: kind })}>
-          {#if side.source}
-            <Cover src={side.source.image_url} name={side.source.name} size={52} icon={side.source.kind === "liked" ? "heart" : null} round={side.source.kind === "artist"} />
-            <span class="truncate sname">{side.source.name}</span>
-            <span class="muted">Change</span>
-          {:else}
-            <span class="plus"><Icon name="plus" /></span>
-            <span class="sname">{sound}</span>
+        <div class="sound">
+          <button class="slot" class:empty={!music} onclick={() => pickFor({ target: "editor", side: kind })}>
+            {#if music}
+              <Cover src={music.image_url} name={music.name} size={52} icon={music.kind === "liked" ? "heart" : null} round={music.kind === "artist"} />
+              <span class="truncate sname">{music.name}</span>
+              <span class="muted">Change</span>
+            {:else}
+              <span class="plus"><Icon name="plus" /></span>
+              <span class="sname">{sound}</span>
+            {/if}
+          </button>
+          {#if kind === "recharge"}
+            <button class="silence" aria-pressed={silent} onclick={toggleSilence}><Icon name="silence" size={18} />Silence</button>
           {/if}
-        </button>
+        </div>
 
-        <div class="order" role="group" aria-label="Play order">
+        <div class="order" class:idle={kind === "recharge" && silent} role="group" aria-label="Play order">
           <button aria-pressed={side.order === "shuffle"} onclick={() => (side.order = "shuffle")}><Icon name="shuffle" size={15} />Shuffle</button>
           <button aria-pressed={side.order === "in_order"} onclick={() => (side.order = "in_order")}><Icon name="in_order" size={15} />In order</button>
         </div>
@@ -283,13 +303,18 @@
   .mins .muted {
     margin-left: 4px;
   }
+  .sound {
+    display: flex;
+    gap: 8px;
+    margin-top: 18px;
+  }
   .slot {
     display: flex;
     align-items: center;
     gap: 14px;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     padding: 10px 16px 10px 10px;
-    margin-top: 18px;
     border-radius: 10px;
     border: 1px solid var(--line-strong);
     text-align: left;
@@ -297,7 +322,23 @@
   .slot.empty {
     border-style: dashed;
   }
-  .slot:hover {
+  .silence {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 92px;
+    flex: none;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    color: var(--ash);
+  }
+  .silence[aria-pressed="true"] {
+    color: var(--bone);
+  }
+  .slot:hover,
+  .silence:hover {
     background: var(--select);
     border-color: rgba(250, 249, 245, 0.7);
   }
@@ -337,8 +378,9 @@
   .order button[aria-pressed="true"] {
     color: var(--bone);
   }
-  .off .slot,
-  .off .order {
+  .off .sound,
+  .off .order,
+  .order.idle {
     opacity: 0.35;
     pointer-events: none;
   }

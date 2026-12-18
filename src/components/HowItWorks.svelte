@@ -47,8 +47,9 @@
     Blocks, you may make adjustments to current or upcoming Sounds
   </p>
   <p>
-    Within each Block, dialedin may reorder the queue so the current Block ends <em>roughly</em> on time. Keep in mind the next
-    Block starts playing when its time comes. This is intentional to be a gentle reminder to Recharge or to Focus
+    Within each Block, dialedin waits for a song to end so the current Block ends <em>roughly</em> on time. If no song ends
+    close enough, the music fades for a moment. Keep in mind the next Block starts playing when its time comes. This is
+    intentional to be a gentle reminder to Recharge or to Focus
   </p>
 
   <h2>Pomo Presets & Philosophy of Time</h2>
@@ -61,8 +62,12 @@
 
   <h2>Spotify</h2>
   <p>
-    dialedin requires Spotify Premium and a one-time Spotify for Developers setup. You must keep Spotify open/hidden on the same
-    device as dialedin. You may cast to any speaker available in your Spotify network (eg headphones, external speaker groups etc)
+    dialedin plays through the Spotify app on your Mac, with no sign-in. The first time, macOS asks whether dialedin may
+    control Spotify: choose Allow. You must keep Spotify open/hidden on the same Mac as dialedin
+  </p>
+  <p>
+    Add your music on the Music page: in Spotify choose Share, then Copy link, on a playlist, an album or an artist, and paste
+    it. Spotify Premium is not required, but without it ads play inside your Blocks
   </p>
 
   <button class="btn primary big" onclick={closeHelp}>Got it</button>

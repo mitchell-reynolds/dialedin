@@ -4,11 +4,8 @@
 import { isTauri, listen, rpc } from "./backend";
 import { nextClockTime } from "./time";
 import type {
-  AlbumSummary,
   AppEvent,
-  ArtistSummary,
   PhaseKind,
-  PlaylistSummary,
   Pomo,
   Route,
   Schedule,
@@ -35,7 +32,7 @@ export type Picking = { side: PhaseKind } & ({ target: "editor" } | { target: "s
  */
 export interface Setup {
   kind: "session" | "schedule";
-  /** On the Session page: the schedule it was saved as or started from, if any. */
+  /** On the Session page: pomos and a name, and no id. They are no schedule until they are saved as one. */
   schedule: Schedule;
   /** When the session has to end, "HH:MM", or empty. */
   endsAt: string;
@@ -65,6 +62,15 @@ export const refOf = {
 /** How many pomos, and how many schedules, can be saved. The core enforces it. */
 export const MAX_SAVED = 10;
 
+/** How fast the demo runs. */
+const DEMO_RATE = 30;
+
+/** No music at all. A Recharge Block can be silent, a Focus Block cannot. */
+export const SILENCE: Source = { uri: "dialedin:silence", kind: "silence", name: "Silence", image_url: null, subtitle: null };
+
+/** Where macOS keeps the switch that lets dialedin control Spotify. */
+export const AUTOMATION_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+
 function blankSchedule(): Schedule {
   return { id: "", name: "", pomos: [] };
 }
@@ -81,6 +87,8 @@ export const app = $state({
   /** Newest first, as the core keeps them. */
   pomos: [] as Pomo[],
   schedules: [] as Schedule[],
+  /** What a block can play: Liked Songs, and the playlists, albums and artists added by link. */
+  music: [] as Source[],
   draft: { kind: "session", schedule: blankSchedule(), endsAt: "" } as Setup,
   /** The schedule whose page is open, or was last. */
   open: null as Setup | null,
@@ -119,19 +127,41 @@ function takeSnapshot(s: Snapshot | null) {
   if (rateChanged || !ticker) startTicker();
 }
 
+function takeStatus(status: Status) {
+  const was = app.status;
+  app.status = status;
+  if (was && was.demo !== status.demo) void startOver();
+}
+
+/** Everything that is saved. */
+async function load() {
+  app.pomos = await rpc<Pomo[]>("pomos.list");
+  const known = (s: Schedule) => ({ ...s, pomos: s.pomos.filter((id) => app.pomos.some((p) => p.id === id)) });
+  app.schedules = (await rpc<Schedule[]>("schedules.list")).map(known);
+  app.draft = { kind: "session", schedule: { ...known(await rpc<Schedule>("draft.get")), id: "" }, endsAt: "" };
+  app.music = await rpc<Source[]>("music.list");
+}
+
+/** The demo keeps pomos, schedules and music of its own: going in or out of it starts on a fresh Session page. */
+async function startOver() {
+  clearTimeout(draftTimer);
+  for (const t of saving.values()) clearTimeout(t);
+  saving.clear();
+  app.open = null;
+  app.editor = null;
+  goSession();
+  try {
+    await load();
+  } catch (e) {
+    toast("error", (e as Error).message);
+  }
+}
+
 function onEvent(e: AppEvent) {
   switch (e.type) {
-    case "status": {
-      const was = app.status?.connection;
-      app.status = e.status;
-      if (e.status.connection !== "connected") {
-        takeSnapshot(null);
-      } else if (was !== "connected") {
-        if (!e.status.settings.tutorial_seen) app.help = true;
-        goSession();
-      }
+    case "status":
+      takeStatus(e.status);
       break;
-    }
     case "snapshot":
       takeSnapshot(e.snapshot);
       break;
@@ -150,11 +180,8 @@ export async function init() {
     await listen(onEvent);
     app.status = await rpc<Status>("app.status");
     takeSnapshot(await rpc<Snapshot | null>("app.snapshot"));
-    app.pomos = await rpc<Pomo[]>("pomos.list");
-    const known = (s: Schedule) => ({ ...s, pomos: s.pomos.filter((id) => app.pomos.some((p) => p.id === id)) });
-    app.schedules = (await rpc<Schedule[]>("schedules.list")).map(known);
-    app.draft.schedule = known(await rpc<Schedule>("draft.get"));
-    if (app.status.connection === "connected" && !app.status.settings.tutorial_seen) app.help = true;
+    await load();
+    if (!app.status.settings.tutorial_seen) app.help = true;
   } catch {
     app.offline = true;
   }
@@ -198,16 +225,10 @@ function sameRoute(a: Route, b: Route) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-const BROWSING: Route["name"][] = ["spotify", "liked", "playlist", "album", "artist"];
-
-export function isBrowsing(): boolean {
-  return BROWSING.includes(app.route.name);
-}
-
-/** The one place the page changes. Leaving the Spotify pages ends picking. */
+/** The one place the page changes. Leaving the Music page ends picking. */
 function show(route: Route) {
   app.route = route;
-  if (!isBrowsing()) app.picking = null;
+  if (route.name !== "music") app.picking = null;
 }
 
 export function go(route: Route) {
@@ -259,48 +280,34 @@ export function progressMs(): number {
   return Math.max(0, Math.min(pb.item.duration_ms, pb.progress_ms + (app.now - pb.fetched_at_ms)));
 }
 
-// ---- Sources ----
+// ---- Music: what a block can play ----
 
-export const sourceOf = {
-  playlist: (p: PlaylistSummary): Source => ({
-    uri: p.uri,
-    kind: "playlist",
-    name: p.name,
-    image_url: p.image_url ?? null,
-    subtitle: p.owner_name ?? null,
-    total: p.total ?? null,
-  }),
-  album: (a: AlbumSummary): Source => ({
-    uri: a.uri,
-    kind: "album",
-    name: a.name,
-    image_url: a.image_url ?? null,
-    subtitle: a.artists.map((x) => x.name).join(", "),
-    total: a.total ?? null,
-  }),
-  artist: (a: ArtistSummary): Source => ({
-    uri: a.uri,
-    kind: "artist",
-    name: a.name,
-    image_url: a.image_url ?? null,
-    subtitle: "Artist",
-    total: null,
-  }),
-  liked: (total?: number | null): Source => ({
-    uri: "dialedin:liked",
-    kind: "liked",
-    name: "Liked Songs",
-    image_url: null,
-    subtitle: "Your saved songs",
-    total: total ?? null,
-  }),
-};
+export async function loadMusic() {
+  const music = await call<Source[]>("music.list", {}, true);
+  if (music) app.music = music;
+}
+
+/** Add the playlist, album or artist a pasted Spotify link leads to. True once it is added. */
+export async function addMusic(link: string): Promise<boolean> {
+  const added = await call<{ source: Source; named: boolean }>("music.add", { link });
+  if (!added) return false;
+  await loadMusic();
+  // The pomos that play it show its name and cover as they are now.
+  if (added.named) app.pomos = (await call<Pomo[]>("pomos.list", {}, true)) ?? app.pomos;
+  toast("info", added.named ? `Added "${added.source.name}".` : "Added. Spotify did not tell its name: add the link again later to get it.");
+  return true;
+}
+
+/** Take it off the Music page. Pomos that play it keep playing it. */
+export async function removeMusic(source: Source) {
+  if ((await call("music.remove", { uri: source.uri })) === undefined) return;
+  app.music = app.music.filter((m) => m.uri !== source.uri);
+}
 
 // ---- Player ----
 
-export async function play(source: Source, trackUri?: string) {
-  names[source.uri] = source.name;
-  await call("player.play", { source, track_uri: trackUri ?? null });
+export async function play(source: Source) {
+  await call("player.play", { source });
 }
 
 export async function togglePlay() {
@@ -308,25 +315,12 @@ export async function togglePlay() {
   await call(pb?.is_playing ? "player.pause" : "player.resume");
 }
 
-/** Names of what was played, by uri. Null: Spotify was asked and does not say. */
-const names = $state<Record<string, string | null>>({});
-
-/** The playlist, album or artist behind the current song. */
+/** What the song is playing from: the running block's music, or else its album. Spotify does not say more. */
 export function playingFrom(): string {
-  const pb = playback();
   const s = live();
   const block = s?.phases[s.current].source;
-  const uri = pb?.context_uri;
-  // Liked Songs play as a plain list of songs, so Spotify names no context.
-  if (block && (block.uri === uri || (block.kind === "liked" && !uri))) return block.name;
-  return (uri && names[uri]) || (pb?.item?.album?.name ?? "");
-}
-
-/** Find out what music started outside dialedin is called. */
-export async function learnName(uri: string) {
-  if (uri in names) return;
-  names[uri] = null;
-  names[uri] = (await call<string | null>("catalog.name", { uri }, true)) ?? null;
+  if (block && block.kind !== "silence") return block.name;
+  return playback()?.item?.album ?? "";
 }
 
 // ---- Pomos ----
@@ -440,26 +434,38 @@ export function settleName(setup: Setup) {
   if (setup.kind === "schedule" && saved && !setup.schedule.name.trim()) setup.schedule.name = saved.name;
 }
 
-/** Whether the Session page's pomos differ from the schedule they came from, or never were one. */
+/** The saved schedule called `name`, however it is capitalized. */
+export function scheduleNamed(name: string): Schedule | undefined {
+  const wanted = name.trim().toLowerCase();
+  return wanted ? app.schedules.find((s) => s.name.trim().toLowerCase() === wanted) : undefined;
+}
+
+/** Whether saving the Session page's pomos under their name would change anything. */
 export function draftChanged(): boolean {
   const d = app.draft.schedule;
-  const saved = app.schedules.find((s) => s.id === d.id);
+  const saved = scheduleNamed(d.name);
   return !saved || saved.name !== d.name.trim() || saved.pomos.join() !== d.pomos.join();
 }
 
-/** Save the Session page's pomos as a schedule: the one they came from, or a new one. */
+/**
+ * Save the Session page's pomos as a schedule. The name decides which one: a
+ * new name makes a new schedule and leaves every other one alone, the name of
+ * a saved schedule updates that schedule.
+ */
 export async function saveDraft() {
   const d = app.draft.schedule;
-  const saved = await call<Schedule>("schedules.save", { schedule: { ...$state.snapshot(d), name: d.name.trim() } });
+  const old = scheduleNamed(d.name);
+  if (old) {
+    // A change to it that is still on its way would undo this one.
+    clearTimeout(saving.get(old.id));
+    saving.delete(old.id);
+  }
+  const schedule: Schedule = { id: old?.id ?? "", name: d.name.trim(), pomos: [...d.pomos] };
+  const saved = await call<Schedule>("schedules.save", { schedule });
   if (!saved) return;
   putFirst(app.schedules, saved);
-  // A change made while it was on its way stays, as a change.
-  if (app.draft.schedule === d) {
-    d.id = saved.id;
-    keep(app.draft);
-  }
   if (app.open?.schedule.id === saved.id) app.open.schedule = structuredClone(saved);
-  toast("info", `Saved "${saved.name}".`);
+  toast("info", old ? `Updated "${saved.name}".` : `Saved "${saved.name}".`);
 }
 
 /** Empty the Session page. */
@@ -483,10 +489,6 @@ export async function deleteSchedule(id: string) {
   saving.delete(id);
   if ((await call("schedules.delete", { id })) === undefined) return;
   app.schedules = app.schedules.filter((s) => s.id !== id);
-  if (app.draft.schedule.id === id) {
-    app.draft.schedule.id = "";
-    keep(app.draft);
-  }
   if (app.open?.schedule.id === id) {
     app.open = null;
     if (app.route.name === "schedule") goSession();
@@ -528,9 +530,10 @@ export function planOf(setup: Setup, now = app.now): SessionPlan {
   return { pomos, finish_at_ms: nextClockTime(setup.endsAt, now) };
 }
 
-/** Whether starting a schedule throws a session away: one that runs, or pomos on the Session page that were never saved. */
+/** Whether starting a schedule throws a session away: one that runs, or pomos on the Session page that no schedule holds. */
 export function startReplaces(): boolean {
-  return !!live() || (app.draft.schedule.pomos.length > 0 && draftChanged());
+  const mine = app.draft.schedule.pomos.join();
+  return !!live() || (mine !== "" && !app.schedules.some((s) => s.pomos.join() === mine));
 }
 
 /** Run the Session page's pomos, or a schedule. A schedule becomes the session, in place of any other. */
@@ -540,7 +543,8 @@ export async function start(setup: Setup) {
   app.starting = false;
   if (ok === undefined) return;
   if (setup.kind === "schedule") {
-    app.draft.schedule = $state.snapshot(setup.schedule) as Schedule;
+    // A copy of it: changing the session does not change the schedule.
+    app.draft.schedule = { ...($state.snapshot(setup.schedule) as Schedule), id: "" };
     keep(app.draft);
   }
   setup.endsAt = "";
@@ -554,7 +558,7 @@ export function pickFor(picking: Picking) {
   if (picking.target === "session" && session()?.locked) {
     return toast("info", "Music is locked in until this Focus Block ends.");
   }
-  go({ name: "spotify" });
+  go({ name: "music" });
   app.picking = picking;
 }
 
@@ -571,8 +575,18 @@ export async function choose(source: Source) {
   } else {
     if ((await call("session.set_source", { index: p.index, source })) === undefined) return;
     show({ name: "session" });
-    toast("info", `That ${p.side === "focus" ? "Focus" : "Recharge"} Block now plays "${source.name}".`);
+    const block = `That ${p.side === "focus" ? "Focus" : "Recharge"} Block`;
+    toast("info", source.kind === "silence" ? `${block} is now silent.` : `${block} now plays "${source.name}".`);
   }
+}
+
+// ---- The demo ----
+
+/** Go into the demo, where the music is simulated and time runs fast, or back out of it. */
+export async function setDemo(on: boolean) {
+  if ((await call(on ? "demo.start" : "demo.stop", on ? { rate: DEMO_RATE } : {})) === undefined) return;
+  const status = await call<Status>("app.status", {}, true);
+  if (status) takeStatus(status);
 }
 
 // ---- Settings ----

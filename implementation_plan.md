@@ -1,5 +1,47 @@
 # dialedin 1.0.0: save points and plan
 
+## Save point 2026-12-18: Spotify by AppleScript (handoff, docs still open)
+
+Asked for after the first Mac test of 1.0.0: control the Spotify app by AppleScript and `spotify:` links in place of the Web API; a 200 ms pause before the last bell; a Silence choice for the Recharge Block; the pointer over the Redirect URI box; schedules that were saved over one another.
+
+**Built**
+
+- Core: sign-in, the Web API client, the library, the queue and devices are gone (`spotify/auth.rs`, `spotify/http.rs`, `lineup.rs` deleted). New: `spotify/script.rs` (runs `osascript`), `spotify/link.rs` (reads pasted links, asks Spotify's oEmbed for the name and cover), a smaller `spotify/sim.rs`.
+- Engine: without a queue a block ends with a song when one ends inside the window, otherwise at its time with a 5 s fade. The last block ends on time with the fade, the pause, 200 ms of real time (`BELL_GAP_MS`), then the bell.
+- Silence: `Source::silence()`, for Recharge Blocks only. The block start pauses Spotify.
+- Store: version 3. Music added by link is kept in `music`. An old `auth.json` is deleted at launch. The demo keeps its pomos and schedules in `demo.json`, apart from the real ones.
+- Shell: `src-tauri/Info.plist` (`NSAppleEventsUsageDescription`), `src-tauri/Entitlements.plist` (`com.apple.security.automation.apple-events`), `bundle.macOS.entitlements` in `tauri.conf.json`.
+- UI: no Connect screen. A Music page where a Spotify link is pasted. A Silence button next to the recharge sounds button in the pomo editor, and in the bar shown while choosing recharge sounds. "Up next" (the blocks that follow) where the queue was. Settings: Open Spotify, the Automation permission, the demo.
+- Schedules: on the Session page the name decides. A new name saves a new schedule ("Save schedule"). The name of a saved schedule updates that one ("Update schedule"). The session no longer carries a schedule's id, which is what made every save land on the same schedule.
+- The pointer: the screen in the photo is gone with the Client ID. The `.selectable` rule that put a text cursor on a button is deleted.
+- `dialedin-devserver --offline` for the end-to-end run: no link is opened, no name is asked for.
+
+**Checked, on Linux only**
+
+`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test -p dialedin-core` (50 unit tests, 34 session tests), `npm run check`, `npm run build`, `npm run e2e` (rewritten; `e2e/devices.mjs` and its CI step removed).
+
+**Not done**
+
+1. `README.md` still tells about the Client ID setup and links `docs/SPOTIFY_SETUP.md`, which is deleted. Rewrite it.
+2. `docs/DESIGN.md` still describes the Web API engine. `docs/SPOTIFY_PAGE.md` needs a line saying it is about the Web API time.
+3. `docs/screenshots/connect.png` and `library.png` show screens that no longer exist. New ones: `DIALEDIN_E2E_SCALE=2 npm run e2e`, then pick from `e2e/out`.
+4. See the end of this save point's commit for whether `cargo check` of `src-tauri` ran.
+
+**Nothing ran on a Mac. To try there**
+
+- The AppleScript texts in `spotify/script.rs` were written from memory of Spotify's dictionary: `play track "<playlist or artist uri>"`, `play track X in context Y` followed by `next track`, `duration` in milliseconds, shuffle set before the play.
+- Liked Songs plays as `spotify:collection:tracks`. Not known to work.
+- The Automation prompt on first use, the error when it is refused, and the System Settings link.
+- The app is signed ad hoc, so macOS may ask for the permission again after each new build.
+- `open -g -j -b com.spotify.client` starting Spotify hidden.
+- Names and covers from `open.spotify.com/oembed`, for a playlist, an album and an artist.
+
+**Known limits of this approach**
+
+- Spotify does not tell what comes next, so there is no queue and nothing is reordered. A block ends with a song only when one happens to end inside the window.
+- A play request that Spotify ignores exactly at a song's end cannot be noticed.
+- Without Premium, ads play inside blocks.
+
 ## Save point 2026-12-17, devices and the Spotify page
 
 On branch `claude/inspiring-planck-42hab9`, in one pull request, on top of Session and Schedules. Nothing is running.

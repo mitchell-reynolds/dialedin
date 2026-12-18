@@ -1,6 +1,6 @@
 <script lang="ts">
   import { carry, dropzone } from "../lib/carry.svelte";
-  import { addToSession, app, editPomo, go, isBrowsing, live, openSchedule, pomosOf, refOf } from "../lib/store.svelte";
+  import { addToSession, app, editPomo, go, live, openSchedule, pomosOf, refOf, setDemo } from "../lib/store.svelte";
   import type { Pomo, Schedule } from "../lib/types";
   import Brand from "./Brand.svelte";
   import Icon from "./Icon.svelte";
@@ -28,9 +28,9 @@
       <span>Session</span>
       {#if run}<i class="live {run.phases[run.current].kind}"></i>{/if}
     </button>
-    <button class="item" aria-current={isBrowsing() ? "page" : undefined} onclick={() => go({ name: "spotify" })}>
+    <button class="item" aria-current={at.name === "music" ? "page" : undefined} onclick={() => go({ name: "music" })}>
       <Icon name="library" />
-      <span>Spotify</span>
+      <span>Music</span>
     </button>
   </nav>
 
@@ -72,7 +72,10 @@
       <Icon name="settings" /><span>Settings</span>
     </button>
     {#if app.status?.demo}
-      <p class="demo">Demo: simulated music at {app.snap?.rate ?? 1}x speed, no sound.</p>
+      <p class="demo">
+        Demo: simulated music at {app.snap?.rate ?? 1}x speed, no sound.
+        <button onclick={() => setDemo(false)}>Leave the demo</button>
+      </p>
     {/if}
   </div>
 </aside>
@@ -173,5 +176,12 @@
     color: var(--ash);
     font-size: 12px;
     line-height: 1.4;
+  }
+  .demo button {
+    display: block;
+    margin-top: 4px;
+    color: var(--bone);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 </style>

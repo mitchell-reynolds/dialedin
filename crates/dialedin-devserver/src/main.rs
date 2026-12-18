@@ -10,12 +10,19 @@
 //! ```
 //!
 //! `--demo N` starts against the simulated Spotify at N times real speed.
+//! Without it the server drives the Spotify app on this Mac, like the
+//! desktop app does.
+//!
+//! `--offline` keeps everything inside: links are written to the log and
+//! not opened, and Spotify is not asked what a pasted link is called. The
+//! end-to-end checks run that way.
 
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use dialedin_core::app::{App, AppOptions, computer_names, launch_spotify_app, open_in_browser};
+use dialedin_core::app::{App, AppOptions, Describe, launch_spotify_app, open_link};
+use dialedin_core::spotify::link::Link;
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,11 +76,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir =
         flag(&args, "--data-dir").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("dialedin-devserver"));
 
+    let offline = args.iter().any(|a| a == "--offline");
+    let open_url: Arc<dyn Fn(&str) + Send + Sync> =
+        if offline { Arc::new(|url| tracing::info!("not opened: {url}")) } else { Arc::new(open_link) };
+    let unnamed: Describe = Arc::new(|_: &Link| None);
+
     let app = App::new(AppOptions {
         data_dir,
-        open_url: Arc::new(open_in_browser),
+        open_url,
         launch_spotify: Arc::new(launch_spotify_app),
-        computer_names: computer_names(),
+        describe: offline.then_some(unnamed),
         platform: "browser".into(),
     });
     match flag(&args, "--demo").and_then(|r| r.parse::<f64>().ok()) {

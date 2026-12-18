@@ -104,12 +104,6 @@ a {
   scrollbar-color: rgba(222, 220, 209, 0.18) transparent;
 }
 
-.selectable {
-  user-select: text;
-  -webkit-user-select: text;
-  cursor: text;
-}
-
 /* The one selection treatment used everywhere */
 .on,
 [aria-selected="true"],

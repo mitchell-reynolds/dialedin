@@ -1,11 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { carrying } from "./lib/carry.svelte";
-  import { app, call, init, togglePlay } from "./lib/store.svelte";
+  import { AUTOMATION_SETTINGS, app, call, init, setDemo, togglePlay } from "./lib/store.svelte";
   import Builder from "./components/Builder.svelte";
-  import Collection from "./components/Collection.svelte";
-  import Connect from "./components/Connect.svelte";
   import HowItWorks from "./components/HowItWorks.svelte";
+  import Music from "./components/Music.svelte";
   import PickBar from "./components/PickBar.svelte";
   import PlayerBar from "./components/PlayerBar.svelte";
   import PomoEditor from "./components/PomoEditor.svelte";
@@ -13,7 +12,6 @@
   import SettingsPage from "./components/SettingsPage.svelte";
   import Shelf from "./components/Shelf.svelte";
   import Sidebar from "./components/Sidebar.svelte";
-  import Spotify from "./components/Spotify.svelte";
   import Toasts from "./components/Toasts.svelte";
   import { startZoom } from "./lib/zoom";
 
@@ -22,14 +20,13 @@
     void init();
   });
 
-  const connected = $derived(app.status?.connection === "connected");
   const route = $derived(app.route);
   const notice = $derived(app.snap?.notice ?? null);
 
   function onKey(e: KeyboardEvent) {
     const el = e.target as HTMLElement | null;
     const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-    if (e.code === "Space" && !typing && connected && !(el instanceof HTMLButtonElement)) {
+    if (e.code === "Space" && !typing && app.ready && !app.offline && !(el instanceof HTMLButtonElement)) {
       e.preventDefault();
       void togglePlay();
     }
@@ -44,8 +41,6 @@
   <div class="boot">
     <p>dialedin's engine did not start. Quit and open dialedin again.</p>
   </div>
-{:else if !connected}
-  <Connect />
 {:else}
   <div class="shell">
     <Sidebar />
@@ -54,10 +49,12 @@
       {#if notice}
         <div class="notice">
           <span>{notice.message}</span>
-          {#if notice.code === "no_device"}
+          {#if notice.code === "not_running"}
             <button class="btn" onclick={() => call("spotify.launch")}>Open Spotify</button>
-          {:else if notice.code === "unauthorized"}
-            <button class="btn" onclick={() => call("auth.logout")}>Sign in again</button>
+          {:else if notice.code === "not_allowed"}
+            <button class="btn" onclick={() => call("app.open", { url: AUTOMATION_SETTINGS })}>Open System Settings</button>
+          {:else if notice.code === "not_installed" || notice.code === "unsupported"}
+            <button class="btn" onclick={() => setDemo(true)}>Try the demo</button>
           {/if}
         </div>
       {/if}
@@ -68,16 +65,8 @@
           {#key route.id}<Builder setup={app.open} />{/key}
         {:else if route.name === "schedules" || route.name === "pomos"}
           <Shelf kind={route.name} />
-        {:else if route.name === "spotify"}
-          <Spotify />
-        {:else if route.name === "liked"}
-          <Collection kind="liked" />
-        {:else if route.name === "playlist"}
-          <Collection kind="playlist" id={route.id} />
-        {:else if route.name === "album"}
-          <Collection kind="album" id={route.id} />
-        {:else if route.name === "artist"}
-          <Collection kind="artist" id={route.id} />
+        {:else if route.name === "music"}
+          <Music />
         {:else if route.name === "settings"}
           <SettingsPage />
         {:else}
