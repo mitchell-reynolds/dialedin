@@ -93,7 +93,7 @@
       {#each later as p (p.index)}
         <div class="block">
           <i class="dot {p.kind}"></i>
-          <span class="what">
+          <span class="stack">
             <span class="name truncate">{p.source.name}</span>
             <span class="sub truncate">{p.kind === "focus" ? "Focus" : "Recharge"} Block, {minutes(p.end_ms - p.start_ms)} min</span>
           </span>
@@ -133,12 +133,6 @@
   }
   .dot.recharge {
     background: var(--recharge);
-  }
-  .what {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
   }
   .name {
     color: var(--bone);

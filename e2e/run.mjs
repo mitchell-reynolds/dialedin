@@ -273,9 +273,12 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
 
   console.log("save the schedule");
   const schedule = async (name) => (await rpc("schedules.list")).find((s) => s.name === name);
-  assert((await main.getByRole("textbox").count()) === 0, "nothing asks for a name while the schedule is being made");
+  assert((await nameBox.inputValue()) === "", "the name is typed on the page, where it shows, and starts empty");
   await button("Save schedule").dblclick();
-  assert(await nameBox.isVisible(), "a double click on Save schedule asks for the name once, and does not press what shows up under the pointer");
+  assert(
+    (await rpc("schedules.list")).length === 0 && (await nameBox.evaluate((el) => el === document.activeElement)),
+    "Save schedule with no name saves nothing and leads to the name, on a double click too",
+  );
   await nameBox.fill("Monday");
   await clearToasts();
   await shot("12-name-the-schedule");
@@ -313,9 +316,8 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
 
   await button("Edit").click();
   await carry(saved("Email"), board);
-  await button("Save").click();
-  assert((await nameBox.inputValue()) === "Monday", "Save offers the name the schedule has");
-  await nameBox.press("Enter");
+  assert((await nameBox.inputValue()) === "Monday", "Edit shows the name the schedule has, where it can be changed");
+  await button("Save schedule").click();
   await eventually(async () => (await schedule("Monday")).pomos.join() === order("Iron Hours", "Writing", "Email"), "and keeps the changes");
   assert((await rpc("schedules.list")).length === 1 && (await fixed()) === before, "under the same schedule, with everything back in its place");
 
@@ -327,10 +329,11 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await addFromMenu(/Email/);
   await button("Save schedule").click();
   await nameBox.fill("Tuesday");
-  await nameBox.press("Enter");
+  await button("Save schedule").dblclick();
   await saved("Tuesday").waitFor();
+  await sleep(300);
+  assert((await rpc("schedules.list")).length === 2, "a double click on Save schedule saves the schedule once");
   await button("Edit").click();
-  await button("Save").click();
   await nameBox.fill("Wednesday");
   await nameBox.press("Enter");
   await saved("Wednesday").waitFor();
@@ -338,7 +341,7 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await button("Edit").click();
   await drag(0, 0, 200, undefined, scheduleBar);
   await main.getByText("Click or drag a pomo here").waitFor();
-  assert(await button("Save").isDisabled(), "a schedule with no pomos left cannot be saved");
+  assert(await button("Save schedule").isDisabled(), "a schedule with no pomos left cannot be saved");
   await button("Delete").click();
   await eventually(async () => (await rpc("schedules.list")).length === 1, "a schedule is deleted from its page, while it is edited");
 
@@ -494,9 +497,11 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await page.getByRole("heading", { name: "Pomos" }).waitFor();
   assert((await main.getByRole("button", { name: "Add to session" }).count()) === 4, "Show more opens a page with every pomo");
   await shot("21-all-pomos");
-  await main.locator(".row", { hasText: "Writing" }).getByRole("button", { name: "Add to session" }).click();
+  await main.locator(".row", { hasText: "Writing" }).getByRole("button", { name: "Add to session" }).dblclick();
   await page.getByText('Added "Writing" to your session.').waitFor();
   snap = await until("pomo added from the list", (x) => names(x).join() === "Iron Hours,Writing,Email,Reading,Writing");
+  await sleep(300);
+  assert(names(await rpc("app.snapshot")).length === 5, "a double click on Add to session adds the pomo once");
   assert(snap.session.current === 0, "pomos can still be added during focus");
   await sessionItem.click();
   await saved("Email").click();
@@ -645,4 +650,16 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await tile("Anvil Choir").locator(".open").click();
   await page.getByRole("heading", { name: "Albums and singles" }).waitFor();
   await shot("27-artist");
+
+  console.log("a double click in a song list");
+  await spotifyItem.click();
+  await page.getByRole("tab", { name: "Playlists" }).click();
+  await tile("Ambient Drift").locator(".open").click();
+  await page.getByRole("heading", { name: "Ambient Drift" }).waitFor();
+  await clearToasts();
+  const song = main.locator(".list .row").first();
+  await song.hover();
+  await song.getByRole("button", { name: /to queue$/ }).dblclick();
+  await sleep(300);
+  assert((await page.locator(".toast", { hasText: "Queued" }).count()) === 1, "a double click on a song's queue button queues the song once");
 });

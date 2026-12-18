@@ -40,9 +40,19 @@ jobs:
       # The one place the engine's tests run on a Mac.
       - run: cargo test -p dialedin-core
       - name: Build
+        # On CI Tauri skips the step that lays out the disk image's window, and
+        # Finder then lists Applications before dialedin. This keeps the step:
+        # dialedin on the left, Applications on the right (tauri.conf.json).
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: true
         run: |
           npm run tauri build -- --target universal-apple-darwin
           cp target/universal-apple-darwin/release/bundle/dmg/*.dmg dialedin.dmg
+      - name: The disk image has its window layout
+        run: |
+          hdiutil attach dialedin.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+          test -f "$RUNNER_TEMP/dmg/.DS_Store"
+          hdiutil detach "$RUNNER_TEMP/dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: dialedin-dmg

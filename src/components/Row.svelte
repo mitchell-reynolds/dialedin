@@ -30,7 +30,7 @@
 <div class="row">
   <button class="main" {title} {onclick} onpointerdown={(e) => carried && carry(e, carried)}>
     <span class="lead">{@render lead()}</span>
-    <span class="what">
+    <span class="stack">
       <span class="name truncate">{name}</span>
       {#if sub}<span class="sub truncate">{sub}</span>{/if}
     </span>
@@ -68,12 +68,6 @@
     place-items: center;
     width: 52px;
     flex: none;
-  }
-  .what {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
   }
   .name {
     color: var(--bone);

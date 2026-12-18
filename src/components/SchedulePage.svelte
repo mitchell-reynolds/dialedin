@@ -33,18 +33,16 @@
   const firstTwo = $derived(items.flatMap((i) => i.blocks).slice(0, 2));
   const total = $derived(pomos.reduce((secs, p) => secs + p.focus.secs + p.recharge.secs, 0));
 
-  // ---- The name, asked for when the schedule is saved ----
+  // ---- Saving: the name is typed where it shows, and one button saves ----
 
-  let name = $state<string | null>(null);
+  let nameBox = $state<HTMLInputElement>();
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
-    if (draft && name?.trim() && (await saveSchedule(draft, name))) name = null;
-  }
-
-  function stopChanging() {
-    name = null;
-    editSchedule(null);
+    if (!draft || pomos.length === 0) return;
+    if (draft.name.trim()) await saveSchedule(draft, draft.name);
+    // Save with no name yet leads to where the name goes.
+    else nameBox?.focus();
   }
 
   // ---- The ending time of a saved schedule ----
@@ -116,26 +114,24 @@
     />
 
     <div class="about">
-      <h1 class="truncate">{saved?.name ?? "New schedule"}</h1>
+      {#if draft}
+        <input class="field name" form="save-schedule" bind:this={nameBox} bind:value={draft.name} placeholder="Name this schedule" aria-label="Schedule name" maxlength="40" />
+      {:else}
+        <h1 class="truncate">{saved?.name}</h1>
+      {/if}
       {#if pomos.length}<span class="sub num">{pomos.length} {pomos.length === 1 ? "pomo" : "pomos"}, {span(total)}</span>{/if}
     </div>
 
     <div class="foot">
-      {#if name != null}
-        <form class="group" class:end={!saved} onsubmit={save}>
-          <!-- svelte-ignore a11y_autofocus -->
-          <input class="field name" bind:value={name} placeholder="Name this schedule" aria-label="Schedule name" maxlength="40" autofocus />
-          <button class="btn primary" disabled={!name.trim()}>Save</button>
-          <button class="btn quiet" type="button" onclick={() => (name = null)}>Cancel</button>
+      {#if draft}
+        <!-- One row for a new schedule and a changed one, in the order the pomo editor uses. -->
+        <form class="group" id="save-schedule" onsubmit={save}>
+          <button class="btn primary" disabled={pomos.length === 0}>Save schedule</button>
+          {#if saved}
+            <button class="btn quiet" type="button" onclick={() => editSchedule(null)}>Cancel</button>
+            <button class="btn quiet danger" type="button" onclick={() => deleteSchedule(id)}>Delete</button>
+          {/if}
         </form>
-      {:else if !saved}
-        <span class="group end"><button class="btn primary big" disabled={pomos.length === 0} onclick={() => (name = "")}>Save schedule</button></span>
-      {:else if draft}
-        <span class="group">
-          <button class="btn" onclick={stopChanging}>Cancel</button>
-          <button class="btn" disabled={pomos.length === 0} onclick={() => (name = saved.name)}>Save</button>
-          <button class="btn quiet danger" onclick={() => deleteSchedule(id)}>Delete</button>
-        </span>
       {:else}
         <span class="group"><button class="btn" onclick={() => editSchedule(saved)}>Edit</button></span>
       {/if}

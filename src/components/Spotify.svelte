@@ -1,19 +1,11 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { rpc } from "../lib/backend";
-  import { addMusic, app, go, removeMusic, sourceOf, toast } from "../lib/store.svelte";
-  import type { AlbumSummary, ArtistSummary, Page, PlaylistSummary, Route, SearchResults, Source, Track } from "../lib/types";
+  import { addMusic, app, removeMusic, sourceOf, toast } from "../lib/store.svelte";
+  import type { AlbumSummary, ArtistSummary, Page, PlaylistSummary, SearchResults, Source, Track } from "../lib/types";
   import Icon from "./Icon.svelte";
   import Tile from "./Tile.svelte";
   import TrackList from "./TrackList.svelte";
-
-  interface Item {
-    source: Source;
-    route: Route;
-  }
-  const playlistItem = (p: PlaylistSummary): Item => ({ source: sourceOf.playlist(p), route: { name: "playlist", id: p.id } });
-  const albumItem = (a: AlbumSummary): Item => ({ source: sourceOf.album(a), route: { name: "album", id: a.id } });
-  const artistItem = (a: ArtistSummary): Item => ({ source: sourceOf.artist(a), route: { name: "artist", id: a.id } });
 
   let gone = false;
   onDestroy(() => (gone = true));
@@ -28,7 +20,7 @@
     { id: "artists", label: "Artists", none: "You are not following any artists yet." },
     { id: "links", label: "Links", none: "" },
   ];
-  const shelf = () => ({ items: [] as Item[], next: null as string | null, loading: false, complete: false });
+  const shelf = () => ({ items: [] as Source[], next: null as string | null, loading: false, complete: false });
   const shelves = $state({ playlists: shelf(), albums: shelf(), artists: shelf() });
   let tab = $state<Tab>("playlists");
   let likedTotal = $state<number | null>(null);
@@ -36,12 +28,6 @@
 
   // Spotify's own playlists are in nobody's library and in no search an app
   // can run. Their link, copied in Spotify and pasted here, is the way to them.
-  const linked = $derived(
-    app.music.flatMap((source): Item[] => {
-      const [, kind, id] = source.uri.split(":");
-      return kind === "playlist" || kind === "album" || kind === "artist" ? [{ source, route: { name: kind, id } }] : [];
-    }),
-  );
   let link = $state("");
   let adding = $state(false);
 
@@ -53,18 +39,18 @@
     adding = false;
   }
 
-  async function page(which: Shelf, next: string | null): Promise<{ items: Item[]; next?: string | null }> {
+  async function page(which: Shelf, next: string | null): Promise<{ items: Source[]; next?: string | null }> {
     if (which === "artists") {
       const p = await rpc<Page<ArtistSummary>>("library.artists", { after: next });
-      return { items: p.items.map(artistItem), next: p.next };
+      return { items: p.items.map(sourceOf.artist), next: p.next };
     }
     const offset = Number(next ?? 0);
     if (which === "albums") {
       const p = await rpc<Page<AlbumSummary>>("library.albums", { offset });
-      return { items: p.items.map(albumItem), next: p.next };
+      return { items: p.items.map(sourceOf.album), next: p.next };
     }
     const p = await rpc<Page<PlaylistSummary>>("library.playlists", { offset });
-    return { items: p.items.map(playlistItem), next: p.next };
+    return { items: p.items.map(sourceOf.playlist), next: p.next };
   }
 
   /** Load a shelf to the end, page by page, carrying on where it stopped. */
@@ -134,9 +120,9 @@
   const found = $derived(
     results
       ? [
-          { title: "Playlists", items: results.playlists.map(playlistItem) },
-          { title: "Albums", items: results.albums.map(albumItem) },
-          { title: "Artists", items: results.artists.map(artistItem) },
+          { title: "Playlists", items: results.playlists.map(sourceOf.playlist) },
+          { title: "Albums", items: results.albums.map(sourceOf.album) },
+          { title: "Artists", items: results.artists.map(sourceOf.artist) },
         ].filter((g) => g.items.length > 0)
       : [],
   );
@@ -158,7 +144,7 @@
       {#each found as g}
         <h2 class="sp-section">{g.title}</h2>
         <div class="grid">
-          {#each g.items as t}<Tile source={t.source} onopen={() => go(t.route)} />{/each}
+          {#each g.items as source}<Tile {source} />{/each}
         </div>
       {/each}
       {#if songs.length}
@@ -183,14 +169,14 @@
         </form>
         <p class="muted how">In Spotify, open a playlist, an album or an artist, then choose Share and Copy link.</p>
         <div class="grid" aria-label="Added by link">
-          {#each linked as t (t.source.uri)}<Tile source={t.source} onopen={() => go(t.route)} onremove={() => removeMusic(t.source)} />{/each}
+          {#each app.music as source (source.uri)}<Tile {source} onremove={() => removeMusic(source)} />{/each}
         </div>
       {:else}
         <div class="grid">
           {#if tab === "playlists"}
-            <Tile source={sourceOf.liked(likedTotal)} onopen={() => go({ name: "liked" })} />
+            <Tile source={sourceOf.liked(likedTotal)} />
           {/if}
-          {#each current.items as t}<Tile source={t.source} onopen={() => go(t.route)} />{/each}
+          {#each current.items as source}<Tile {source} />{/each}
         </div>
         {#if current.loading}
           <p class="muted msg">Loading</p>
@@ -267,10 +253,5 @@
   }
   .how {
     margin: 12px 0 30px;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 30px 24px;
   }
 </style>

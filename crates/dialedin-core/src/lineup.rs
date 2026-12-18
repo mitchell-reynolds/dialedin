@@ -30,7 +30,8 @@ const MAX_QUEUED_AT_ONCE: usize = 5;
 /// This many songs have to line up before a shift counts as songs queued.
 const OVERLAP: usize = 3;
 
-fn agree(a: &[Track], b: &[Track]) -> bool {
+/// Whether the two lists name the same songs in the same order, as far as both go.
+pub fn agree(a: &[Track], b: &[Track]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.uri == y.uri)
 }
 
@@ -73,11 +74,6 @@ pub fn rebase(wanted: &[Track], actual: &[Track], fixed: usize) -> Vec<Track> {
     }
     out.extend(left.into_iter().flatten().cloned());
     out
-}
-
-/// Whether the two lists name the same songs in the same order.
-pub fn same_songs(a: &[Track], b: &[Track]) -> bool {
-    a.len() == b.len() && agree(a, b)
 }
 
 #[cfg(test)]

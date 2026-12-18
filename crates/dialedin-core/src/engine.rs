@@ -13,7 +13,7 @@
 //! (see `lineup`).
 
 use crate::clock::Clock;
-use crate::landing::{self, Cand, Ending, FitInput, Tolerance, VIEW, Window};
+use crate::landing::{self, Cand, Ending, FitInput, VIEW, Window};
 use crate::lineup::{self, Change};
 use crate::model::*;
 use crate::spotify::*;
@@ -60,10 +60,26 @@ const MOVE_AGAIN_MS: i64 = 1_500;
 pub const BELL_GAP_MS: i64 = 200;
 /// How long after the music stops its volume comes back from the fade.
 const RESTORE_AFTER_MS: i64 = 300;
+/// The pause and the volume at the end each get this many tries, a second apart.
+const END_TRIES: u32 = 3;
 
 /// Wait in real time, however fast the session's clock runs.
 async fn real_pause(ms: i64) {
     tokio::time::sleep(std::time::Duration::from_millis(ms.max(0) as u64)).await;
+}
+
+/// Send a command up to `END_TRIES` times, a second apart, until Spotify takes it.
+async fn tries<F: std::future::Future<Output = Result<(), SpotifyError>>>(send: impl Fn() -> F) -> bool {
+    for n in 0..END_TRIES {
+        if n > 0 {
+            real_pause(1_000).await;
+        }
+        match send().await {
+            Ok(()) => return true,
+            Err(e) => tracing::debug!("try {} failed: {e}", n + 1),
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -827,7 +843,7 @@ impl Engine {
                 }
                 let still_queued = queued <= fresh.len()
                     && queued <= self.spotify_next.len()
-                    && lineup::same_songs(&self.spotify_next[..queued], &fresh[..queued]);
+                    && lineup::agree(&self.spotify_next[..queued], &fresh[..queued]);
                 if !still_queued {
                     self.queued_ahead = 0;
                 }
@@ -838,13 +854,6 @@ impl Engine {
         self.lineup = lineup::rebase(&self.lineup, &fresh, self.pinned());
         self.spotify_next = fresh;
         self.queue_stale = false;
-    }
-
-    /// Another playlist is about to play: of the songs that were coming, only
-    /// those queued by hand still are.
-    fn only_queued_stay(&mut self) {
-        self.spotify_next.truncate(self.queued_ahead);
-        self.lineup.truncate(self.queued_ahead);
     }
 
     fn problem(&mut self, e: SpotifyError) {
@@ -940,21 +949,16 @@ impl Engine {
             }
             Command::Resume => self.resume().await?,
             Command::Next => {
-                let list = self.list_after_skip();
-                let sent = match (list, self.take_running()) {
-                    (Some(list), Some(mut s)) => {
-                        let res = self.play_list(&mut s, list).await;
-                        self.stage = Stage::Running(s);
-                        res
-                    }
-                    (_, s) => {
-                        if let Some(s) = s {
-                            self.stage = Stage::Running(s);
-                        }
-                        self.api.next().await
-                    }
-                };
-                sent?;
+                if let Some(list) = self.list_after_skip()
+                    && let Some(mut s) = self.take_running()
+                {
+                    let res = self.play_list(&mut s, list).await;
+                    self.stage = Stage::Running(s);
+                    res?;
+                } else {
+                    self.api.next().await?;
+                }
+
                 self.queue_stale = true;
                 self.soon(350);
             }
@@ -1119,10 +1123,12 @@ impl Engine {
         let req = match source.kind {
             SourceKind::Liked => {
                 let mut uris: Vec<String> = self.liked_tracks().await?.iter().map(|t| t.uri.clone()).collect();
-                if let Some(u) = &track_uri
-                    && let Some(i) = uris.iter().position(|x| x == u)
-                {
-                    uris.rotate_left(i);
+                if let Some(u) = &track_uri {
+                    match uris.iter().position(|x| x == u) {
+                        Some(i) => uris.rotate_left(i),
+                        // Liked since the list was read: it plays first all the same.
+                        None => uris.insert(0, u.clone()),
+                    }
                 }
                 uris.truncate(LIKED_BATCH);
                 PlayRequest::tracks(uris)
@@ -1311,12 +1317,12 @@ impl Engine {
         let mut all = Vec::new();
         let mut offset = 0;
         loop {
-            let page = self.api.liked_tracks(offset, 50).await?;
-            let n = page.items.len() as u32;
+            let page = self.api.liked_tracks(offset).await?;
             all.extend(page.items.into_iter().filter(|t| t.playable));
-            offset += n;
-            if n == 0 || page.next.is_none() || all.len() >= 600 {
-                break;
+            // The page says where the next one starts: entries it left out still count.
+            match page.next.and_then(|n| n.parse().ok()) {
+                Some(next) if next > offset && all.len() < 600 => offset = next,
+                _ => break,
             }
         }
         if all.is_empty() {
@@ -1345,7 +1351,8 @@ impl Engine {
         if phases.is_empty() {
             return Err(EngineError::Invalid("This session has nothing to play.".into()));
         }
-        self.lists_work = true;
+        // Songs liked since the last session count in this one.
+        self.liked = None;
         let mut s = Session {
             id: self.next_session_id,
             phases,
@@ -1362,6 +1369,7 @@ impl Engine {
         self.next_session_id += 1;
         // A session this one replaces stays until the new music plays.
         self.begin_phase(&mut s).await?;
+        self.lists_work = true;
         if let Stage::Running(mut old) | Stage::Done(mut old) = std::mem::replace(&mut self.stage, Stage::Running(s)) {
             // Its fade would leave the new session quiet.
             self.end_fade(&mut old).await;
@@ -1376,7 +1384,7 @@ impl Engine {
         let nominal = s.spec().nominal_ms;
         let later: i64 = s.phases[s.idx + 1..].iter().map(|p| p.spec.nominal_ms).sum();
         s.target_ms = timeline::target_end(now, nominal, later, s.anchor_ms);
-        s.window = Tolerance::default().window(s.target_ms - now);
+        s.window = landing::window(s.target_ms - now);
         s.phases[s.idx].start_ms = Some(now);
         s.ending = Ending::Open;
         self.start_music(s, None).await?;
@@ -1398,12 +1406,8 @@ impl Engine {
         let result = self.play_phase(&spec, first).await;
         let now = self.clock.now_ms();
         match &result {
-            Ok(()) if spec.source.is_silence() => {
-                s.music = Music::Started { check_modes_at: None };
-                s.list_left = None;
-                self.new_music_plays(700);
-            }
-            Ok(()) => self.playlist_plays(s, now),
+            // Silence has no shuffle or repeat to check.
+            Ok(()) => self.playlist_plays(s, (!spec.source.is_silence()).then_some(now + 2_500)),
             Err(e) => {
                 s.music = Music::Retry { at_ms: now + RETRY_MS };
                 self.problem(e.clone());
@@ -1412,9 +1416,9 @@ impl Engine {
         result
     }
 
-    /// The block's own playlist was just started.
-    fn playlist_plays(&mut self, s: &mut Session, now: i64) {
-        s.music = Music::Started { check_modes_at: Some(now + 2_500) };
+    /// The block's own music was just started.
+    fn playlist_plays(&mut self, s: &mut Session, check_modes_at: Option<i64>) {
+        s.music = Music::Started { check_modes_at };
         s.list_left = None;
         self.new_music_plays(700);
     }
@@ -1422,7 +1426,9 @@ impl Engine {
     /// Something else was just started: what Spotify had lined up is gone.
     fn new_music_plays(&mut self, look_in_ms: i64) {
         self.sent = None;
-        self.only_queued_stay();
+        // Of the songs that were coming, only those queued by hand still are.
+        self.spotify_next.truncate(self.queued_ahead);
+        self.lineup.truncate(self.queued_ahead);
         self.queue_stale = true;
         self.queue_again_at_ms = Some(self.clock.now_ms() + LOOK_AGAIN_MS);
         self.soon(look_in_ms);
@@ -1546,39 +1552,15 @@ impl Engine {
             self.toast("error", format!("Could not start the music for this block: {e}"));
         }
         // The new block starts at full volume, after the old music is gone.
-        if let Some(v) = restore {
-            let _ = self.api.set_volume(v).await;
-            self.mirror_volume(v);
-        }
+        self.end_music(false, false, restore).await;
     }
 
     /// End the session. `natural` means the timeline ran out (bell and all).
     async fn finish(&mut self, s: &mut Session, natural: bool) {
         let now = self.clock.now_ms();
-        if s.phases[s.idx].start_ms.is_some() {
-            s.phases[s.idx].end_ms = Some(now);
-        }
-        let fade = s.fade.take();
-        let stopped = natural && self.settings.pause_at_end;
-        if stopped {
-            let _ = self.api.pause().await;
-            self.mirror_paused();
-        }
-        let rings = natural && self.settings.bell;
-        if rings {
-            // The bell rings into silence, not onto the last note.
-            real_pause(BELL_GAP_MS).await;
-            let _ = self.events.send(EngineEvent::Bell);
-        }
-        if let Some(f) = fade {
-            // Volume comes back only after the music stopped.
-            if stopped {
-                real_pause(RESTORE_AFTER_MS - if rings { BELL_GAP_MS } else { 0 }).await;
-            }
-            let _ = self.api.set_volume(f.from).await;
-            self.mirror_volume(f.from);
-        }
-        s.ending = Ending::Open;
+        s.phases[s.idx].end_ms = Some(now);
+        let restore = s.fade.take().map(|f| f.from);
+        self.end_music(natural && self.settings.pause_at_end, natural && self.settings.bell, restore).await;
         self.sent = None;
         let _ = self.events.send(EngineEvent::SessionDone);
         self.soon(600);
@@ -1740,22 +1722,18 @@ impl Engine {
         if !rearranging {
             self.lineup.clone_from(&self.spotify_next);
         }
-        if !playing {
-            return match s.ending {
-                // Pausing does not move an end that was already settled for
-                // the song that was playing.
-                Ending::Boundary { after: 0, at_ms } | Ending::Cut { at_ms } => Ending::Cut { at_ms: at_ms.max(now) },
-                // Otherwise a block without music ends on time.
-                _ if now >= s.target_ms => Ending::Cut { at_ms: now },
-                _ => Ending::Open,
-            };
+        // Pausing does not move an end that was already settled for the song
+        // that was playing. Otherwise a block without music ends on time: `fit`.
+        if !playing && let Ending::Boundary { after: 0, at_ms } | Ending::Cut { at_ms } = s.ending {
+            return Ending::Cut { at_ms: at_ms.max(now) };
         }
         let next: Vec<Cand> = self.lineup.iter().map(cand).collect();
         let fit = landing::fit(&FitInput {
             now_ms: now,
             target_ms: s.target_ms,
             window: s.window,
-            cur_end_ms: self.playback.as_ref().and_then(|p| p.track_end_ms()),
+            cur_end_ms: self.playback.as_ref().and_then(|p| p.track_end_ms()).filter(|_| playing),
+
             next: &next,
             pinned: if rearranging { self.pinned() } else { next.len() },
         });
@@ -1809,7 +1787,7 @@ impl Engine {
                 let first = uri_at(&self.lineup, 0).map(str::to_string);
                 let res = self.play_phase(&spec, first.as_deref()).await;
                 if res.is_ok() {
-                    self.playlist_plays(s, self.clock.now_ms());
+                    self.playlist_plays(s, Some(self.clock.now_ms() + 2_500));
                 }
                 res
             }
@@ -1889,9 +1867,39 @@ impl Engine {
 
     /// Drop the fade, if one is on, and bring the volume back.
     async fn end_fade(&mut self, s: &mut Session) {
-        if let Some(f) = s.fade.take() {
-            let _ = self.api.set_volume(f.from).await;
-            self.mirror_volume(f.from);
+        let restore = s.fade.take().map(|f| f.from);
+        self.end_music(false, false, restore).await;
+    }
+
+    /// Stop the music when `pause`, ring the bell when `bell`, and bring the
+    /// volume back to `restore`. Spotify gets `END_TRIES` at each; if it still
+    /// says no, the person is told.
+    async fn end_music(&mut self, pause: bool, bell: bool, restore: Option<u8>) {
+        let api = self.api.clone();
+        let paused = !pause || tries(|| api.pause()).await;
+        if pause && paused {
+            self.mirror_paused();
+        }
+        if bell {
+            // The bell rings into silence, not onto the last note.
+            real_pause(BELL_GAP_MS).await;
+            let _ = self.events.send(EngineEvent::Bell);
+        }
+        let mut restored = true;
+        if let Some(v) = restore {
+            // Volume comes back only after the music stopped.
+            if pause {
+                real_pause(RESTORE_AFTER_MS - if bell { BELL_GAP_MS } else { 0 }).await;
+            }
+            restored = tries(|| api.set_volume(v)).await;
+            if restored {
+                self.mirror_volume(v);
+            }
+        }
+        if !paused {
+            self.toast("error", "Spotify did not pause the music.");
+        } else if !restored {
+            self.toast("error", "Spotify did not set the volume back.");
         }
     }
 

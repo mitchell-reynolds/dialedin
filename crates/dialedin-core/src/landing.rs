@@ -19,47 +19,21 @@
 //!
 //! Everything in this module is pure so it can be tested exhaustively.
 
-use serde::{Deserialize, Serialize};
-
-/// Tolerance rules, as fractions of the block length with caps.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tolerance {
-    pub early_frac: f64,
-    pub early_cap_ms: i64,
-    pub late_frac: f64,
-    pub late_min_ms: i64,
-    pub late_cap_ms: i64,
-}
-
-impl Default for Tolerance {
-    /// Early: 5% of the block, at most 2.5 min. Late: 10%, at least 45 s, at
-    /// most 5 min. A 45-minute block may end between 42:45 and 49:30; a
-    /// 25-minute block between 23:45 and 27:30.
-    fn default() -> Self {
-        Tolerance {
-            early_frac: 0.05,
-            early_cap_ms: 150_000,
-            late_frac: 0.10,
-            late_min_ms: 45_000,
-            late_cap_ms: 300_000,
-        }
-    }
-}
+use serde::Serialize;
 
 /// The window for one block, in millis before and after the target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Window {
     pub early_ms: i64,
     pub late_ms: i64,
 }
 
-impl Tolerance {
-    pub fn window(&self, block_ms: i64) -> Window {
-        let block = block_ms.max(0) as f64;
-        let early = ((block * self.early_frac) as i64).min(self.early_cap_ms);
-        let late = ((block * self.late_frac) as i64).max(self.late_min_ms).min(self.late_cap_ms);
-        Window { early_ms: early, late_ms: late }
-    }
+/// Early: 5% of the block, at most 2.5 min. Late: 10%, at least 45 s, at
+/// most 5 min. A 45-minute block may end between 42:45 and 49:30; a
+/// 25-minute block between 23:45 and 27:30.
+pub fn window(block_ms: i64) -> Window {
+    let block = block_ms.max(0) as f64;
+    Window { early_ms: ((block * 0.05) as i64).min(150_000), late_ms: ((block * 0.10) as i64).clamp(45_000, 300_000) }
 }
 
 /// A track that could be played: only its identity and length matter here.
@@ -271,7 +245,7 @@ mod tests {
         FitInput {
             now_ms: (cur_end - 30_000).max(0),
             target_ms: block,
-            window: Tolerance::default().window(block),
+            window: window(block),
             cur_end_ms: Some(cur_end),
             next,
             pinned,
@@ -284,19 +258,18 @@ mod tests {
 
     #[test]
     fn windows_match_the_spec() {
-        let tol = Tolerance::default();
         // 45 min: up to 2:15 early (43:00 is fine), up to 4:30 late (48:00 is fine).
-        let w = tol.window(45 * MIN);
+        let w = window(45 * MIN);
         assert_eq!(w, Window { early_ms: 135_000, late_ms: 270_000 });
         // 25 min: 23:00 is NOT fine (only 1:15 early allowed).
-        let w = tol.window(25 * MIN);
+        let w = window(25 * MIN);
         assert_eq!(w.early_ms, 75_000);
         assert!(2 * MIN > w.early_ms);
         // 5 min recharge: late tolerance has a 45 s floor.
-        let w = tol.window(5 * MIN);
+        let w = window(5 * MIN);
         assert_eq!(w, Window { early_ms: 15_000, late_ms: 45_000 });
         // 90 min: caps apply.
-        let w = tol.window(90 * MIN);
+        let w = window(90 * MIN);
         assert_eq!(w, Window { early_ms: 150_000, late_ms: 300_000 });
     }
 
@@ -459,10 +432,9 @@ mod tests {
     #[test]
     fn every_fit_lands_inside_the_window_or_cuts_at_target() {
         // Sweep a grid of situations and check the invariants.
-        let tol = Tolerance::default();
         for block_min in [5, 15, 25, 45, 90] {
             let t = block_min * MIN;
-            let w = tol.window(t);
+            let w = window(t);
             let (lo, hi) = (t - w.early_ms, t + w.late_ms);
             for cur_end in (t - 12 * MIN..t + 8 * MIN).step_by(7_000) {
                 for (seed, pinned) in [(0, 1), (1, 1), (2, 2), (3, 1), (4, 9)] {

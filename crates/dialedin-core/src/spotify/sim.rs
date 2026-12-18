@@ -217,6 +217,24 @@ impl Sim {
         self.st.lock().unwrap().fail_next = n;
     }
 
+    /// Like a song: it goes to the top of Liked Songs. A link to no song of the
+    /// library stands for a local file, which Spotify lists and a page leaves out.
+    pub fn like(&self, uri: &str) {
+        let mut st = self.st.lock().unwrap();
+        let t = st.by_uri.get(uri).cloned().unwrap_or_else(|| Track {
+            uri: uri.into(),
+            id: String::new(),
+            name: "Local file".into(),
+            artists: Vec::new(),
+            album: None,
+            duration_ms: 0,
+            image_url: None,
+            explicit: false,
+            playable: true,
+        });
+        st.liked.insert(0, t);
+    }
+
     /// Accept shuffle commands but keep playing in list order (some devices
     /// behave like this). Makes test scenarios fully predictable.
     pub fn lock_shuffle(&self) {
@@ -232,9 +250,6 @@ impl Sim {
     /// Remove every device, as if Spotify was closed everywhere.
     pub fn drop_devices(&self) {
         let mut st = self.st.lock().unwrap();
-        for d in &mut st.devices {
-            d.is_active = false;
-        }
         st.devices.clear();
         st.playing = false;
     }
@@ -585,13 +600,8 @@ impl SpotifyApi for Sim {
     async fn next(&self) -> Result<()> {
         self.with("next", |st, _| {
             st.require_player()?;
-            if st.step_next() {
-                st.pos_ms = 0;
-                st.playing = true;
-            } else {
-                st.playing = false;
-                st.pos_ms = 0;
-            }
+            st.playing = st.step_next();
+            st.pos_ms = 0;
             Ok(())
         })
     }
@@ -660,10 +670,10 @@ impl SpotifyApi for Sim {
         })
     }
 
-    async fn my_playlists(&self, offset: u32, limit: u32) -> Result<Page<PlaylistSummary>> {
+    async fn my_playlists(&self, offset: u32) -> Result<Page<PlaylistSummary>> {
         self.with("", |st, _| {
             let all: Vec<PlaylistSummary> = st.playlists.iter().map(|p| p.summary.clone()).collect();
-            Ok(page(all, offset, limit))
+            Ok(page(all, offset, 50))
         })
     }
 
@@ -673,29 +683,33 @@ impl SpotifyApi for Sim {
         })
     }
 
-    async fn playlist_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>> {
+    async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
         self.with("", |st, _| {
             let p = st.playlists.iter().find(|p| p.summary.id == id).ok_or(SpotifyError::NotFound)?;
             if !p.summary.readable {
                 return Err(SpotifyError::Forbidden("playlist contents are not shared with this app".into()));
             }
-            Ok(page(p.tracks.clone(), offset, limit))
+            Ok(page(p.tracks.clone(), offset, 100))
         })
     }
 
-    async fn liked_tracks(&self, offset: u32, limit: u32) -> Result<Page<Track>> {
-        self.with("", |st, _| Ok(page(st.liked.clone(), offset, limit)))
+    async fn liked_tracks(&self, offset: u32) -> Result<Page<Track>> {
+        self.with("", |st, _| {
+            let mut p = page(st.liked.clone(), offset, 50);
+            p.items.retain(|t| st.by_uri.contains_key(&t.uri));
+            Ok(p)
+        })
     }
 
-    async fn saved_albums(&self, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
+    async fn saved_albums(&self, offset: u32) -> Result<Page<AlbumSummary>> {
         self.with("", |st, _| {
             let all: Vec<AlbumSummary> = st.albums.iter().filter(|a| a.saved).map(|a| a.summary.clone()).collect();
-            Ok(page(all, offset, limit))
+            Ok(page(all, offset, 50))
         })
     }
 
-    async fn followed_artists(&self, _after: Option<String>, limit: u32) -> Result<Page<ArtistSummary>> {
-        self.with("", |st, _| Ok(page(st.artists.clone(), 0, limit)))
+    async fn followed_artists(&self, _after: Option<String>) -> Result<Page<ArtistSummary>> {
+        self.with("", |st, _| Ok(page(st.artists.clone(), 0, 50)))
     }
 
     async fn album(&self, id: &str) -> Result<AlbumSummary> {
@@ -704,10 +718,10 @@ impl SpotifyApi for Sim {
         })
     }
 
-    async fn album_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>> {
+    async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
         self.with("", |st, _| {
             let a = st.albums.iter().find(|a| a.summary.id == id).ok_or(SpotifyError::NotFound)?;
-            Ok(page(a.tracks.clone(), offset, limit))
+            Ok(page(a.tracks.clone(), offset, 50))
         })
     }
 
@@ -715,18 +729,15 @@ impl SpotifyApi for Sim {
         self.with("", |st, _| st.artists.iter().find(|a| a.id == id).cloned().ok_or(SpotifyError::NotFound))
     }
 
-    async fn artist_albums(&self, id: &str, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
+    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<AlbumSummary>> {
         self.with("", |st, _| {
-            if limit > ARTIST_ALBUMS_MAX {
-                return Err(SpotifyError::Api { status: 400, message: "Invalid limit".into() });
-            }
             let all: Vec<AlbumSummary> = st
                 .albums
                 .iter()
                 .filter(|a| a.summary.artists.iter().any(|x| x.id == id))
                 .map(|a| a.summary.clone())
                 .collect();
-            Ok(page(all, offset, limit))
+            Ok(page(all, offset, ARTIST_ALBUMS_MAX))
         })
     }
 
@@ -770,7 +781,6 @@ impl SpotifyApi for Sim {
 
 fn page<T>(all: Vec<T>, offset: u32, limit: u32) -> Page<T> {
     let total = all.len() as u32;
-    let limit = limit.max(1);
     let items: Vec<T> = all.into_iter().skip(offset as usize).take(limit as usize).collect();
     let end = offset + items.len() as u32;
     Page { items, total, offset, next: (end < total).then(|| end.to_string()) }
@@ -1007,7 +1017,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unreadable_playlists_still_play() {
         let s = sim();
-        assert!(matches!(s.playlist_tracks("recharge", 0, 50).await, Err(SpotifyError::Forbidden(_))));
+        assert!(matches!(s.playlist_tracks("recharge", 0).await, Err(SpotifyError::Forbidden(_))));
         s.play(PlayRequest::context("spotify:playlist:recharge")).await.unwrap();
         assert!(s.is_playing());
     }
@@ -1016,11 +1026,11 @@ mod tests {
     async fn demo_library_is_deterministic() {
         let a = Sim::new(Clock::virtual_at(0, 1.0), 42);
         let b = Sim::new(Clock::virtual_at(0, 1.0), 42);
-        let pa = a.my_playlists(0, 50).await.unwrap();
-        let pb = b.my_playlists(0, 50).await.unwrap();
+        let pa = a.my_playlists(0).await.unwrap();
+        let pb = b.my_playlists(0).await.unwrap();
         assert_eq!(pa, pb);
         assert_eq!(pa.items.len(), 7);
-        let ta = a.playlist_tracks("simpl0", 0, 100).await.unwrap();
-        assert_eq!(ta.items, b.playlist_tracks("simpl0", 0, 100).await.unwrap().items);
+        let ta = a.playlist_tracks("simpl0", 0).await.unwrap();
+        assert_eq!(ta.items, b.playlist_tracks("simpl0", 0).await.unwrap().items);
     }
 }

@@ -19,35 +19,32 @@ pub struct Link {
 }
 
 impl Link {
-    fn word(&self) -> &'static str {
+    /// The kind as Spotify's links write it, and as the window names it.
+    fn words(&self) -> (&'static str, &'static str) {
         match self.kind {
-            SourceKind::Album => "album",
-            SourceKind::Artist => "artist",
-            _ => "playlist",
+            SourceKind::Album => ("album", "Album"),
+            SourceKind::Artist => ("artist", "Artist"),
+            _ => ("playlist", "Playlist"),
         }
     }
 
     /// What Spotify is told to play.
     pub fn uri(&self) -> String {
-        format!("spotify:{}:{}", self.word(), self.id)
+        format!("spotify:{}:{}", self.words().0, self.id)
     }
 
     /// The same thing on the web.
     pub fn url(&self) -> String {
-        format!("https://open.spotify.com/{}/{}", self.word(), self.id)
+        format!("https://open.spotify.com/{}/{}", self.words().0, self.id)
     }
 
     /// What it is called until Spotify has told its name.
     pub fn plain_source(&self) -> Source {
-        let (name, subtitle) = match self.kind {
-            SourceKind::Album => ("Spotify album", "Album"),
-            SourceKind::Artist => ("Spotify artist", "Artist"),
-            _ => ("Spotify playlist", "Playlist"),
-        };
+        let (word, subtitle) = self.words();
         Source {
             uri: self.uri(),
             kind: self.kind,
-            name: name.into(),
+            name: format!("Spotify {word}"),
             image_url: None,
             subtitle: Some(subtitle.into()),
             total: None,
@@ -210,10 +207,12 @@ mod tests {
 
     #[test]
     fn a_link_has_a_plain_name_until_spotify_tells_its_own() {
-        let s = parse("spotify:album:abc").unwrap().plain_source();
-        assert_eq!(
-            (s.uri.as_str(), s.name.as_str(), s.subtitle.as_deref()),
-            ("spotify:album:abc", "Spotify album", Some("Album"))
-        );
+        for (word, subtitle) in [("playlist", "Playlist"), ("album", "Album"), ("artist", "Artist")] {
+            let s = parse(&format!("spotify:{word}:abc")).unwrap().plain_source();
+            assert_eq!(
+                (s.uri, s.name, s.subtitle),
+                (format!("spotify:{word}:abc"), format!("Spotify {word}"), Some(subtitle.to_string()))
+            );
+        }
     }
 }

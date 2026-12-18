@@ -52,7 +52,7 @@
 
 <svelte:window onkeydown={onKey} onclickcapture={oneClick} />
 
-{#if !app.ready}
+{#if !app.ready || app.status?.connection === "restoring"}
   <div class="boot"></div>
 {:else if app.offline}
   <div class="boot">
@@ -87,11 +87,11 @@
         {:else if route.name === "liked"}
           <Collection kind="liked" />
         {:else if route.name === "playlist"}
-          <Collection kind="playlist" id={route.id} />
+          {#key route.id}<Collection kind="playlist" id={route.id} />{/key}
         {:else if route.name === "album"}
-          <Collection kind="album" id={route.id} />
+          {#key route.id}<Collection kind="album" id={route.id} />{/key}
         {:else if route.name === "artist"}
-          <Collection kind="artist" id={route.id} />
+          {#key route.id}<Collection kind="artist" id={route.id} />{/key}
         {:else if route.name === "settings"}
           <SettingsPage />
         {:else}
