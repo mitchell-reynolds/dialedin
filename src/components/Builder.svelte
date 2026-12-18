@@ -20,6 +20,7 @@
     refOf,
     rename,
     saveDraft,
+    scheduleNamed,
     settleName,
     start,
     type Setup,
@@ -41,7 +42,10 @@
   let preview = $state<Preview | null>(null);
   const endsValid = $derived(!setup.endsAt || nextClockTime(setup.endsAt, app.now) != null);
   const halfMinute = $derived(Math.floor(app.now / 30_000));
+  // On the Session page the name decides what saving does: a new name makes a
+  // new schedule, the name of a saved one updates that one.
   const canSave = $derived(setup.schedule.name.trim() !== "" && draftChanged());
+  const updates = $derived(isSession && !!scheduleNamed(setup.schedule.name));
 
   const items = $derived.by((): Item[] => {
     const seen: Record<string, number> = {};
@@ -167,7 +171,9 @@
         maxlength="40"
       />
       {#if isSession}
-        <button class="btn" disabled={!canSave}>Save schedule</button>
+        <button class="btn" disabled={!canSave} title={updates ? "Save these pomos over the schedule with this name" : "Save these pomos as a new schedule"}>
+          {updates ? "Update schedule" : "Save schedule"}
+        </button>
         <button class="icon-btn" type="button" onclick={clearDraft} title="Clear the session" aria-label="Clear the session"><Icon name="x" size={16} /></button>
       {:else}
         <button class="icon-btn" type="button" onclick={() => deleteSchedule(setup.schedule.id)} title="Delete this schedule" aria-label="Delete this schedule"><Icon name="trash" size={16} /></button>

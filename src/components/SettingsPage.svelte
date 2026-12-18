@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, call, updateSettings } from "../lib/store.svelte";
+  import { AUTOMATION_SETTINGS, app, call, setDemo, updateSettings } from "../lib/store.svelte";
   import { dur } from "../lib/time";
 
   const st = $derived(app.status!);
@@ -34,15 +34,30 @@
   <section>
     <h2>Spotify</h2>
     <div class="line">
-      <span>
-        <b>{st.demo ? "Demo mode" : `Connected as ${st.user?.name ?? "unknown"}`}</b>
-        <small>{st.demo ? "Simulated music, no account, no sound." : `Client ID ${st.client_id ?? ""}`}</small>
-      </span>
-      <button class="btn" onclick={() => call("auth.logout")}>{st.demo ? "Leave the demo" : "Disconnect"}</button>
-    </div>
-    <div class="line">
-      <span><b>Playback device</b><small>dialedin plays through Spotify. If nothing is listed in the device menu, open Spotify on this Mac.</small></span>
+      <span><b>The Spotify app</b><small>dialedin plays through the Spotify app on this Mac, with no sign-in. Keep Spotify open. It can stay hidden.</small></span>
       <button class="btn" onclick={() => call("spotify.launch")}>Open Spotify</button>
+    </div>
+    <label class="line">
+      <span><b>Open Spotify when it is closed</b><small>When a session starts, or a block's music has to play.</small></span>
+      <input type="checkbox" checked={set.launch_spotify} onchange={(e) => updateSettings({ launch_spotify: e.currentTarget.checked })} />
+    </label>
+    <div class="line">
+      <span>
+        <b>Permission</b>
+        <small>macOS asks once whether dialedin may control Spotify. If you chose Don't Allow, turn it on in System Settings, under Privacy & Security, Automation.</small>
+      </span>
+      <button class="btn" onclick={() => call("app.open", { url: AUTOMATION_SETTINGS })}>Open System Settings</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Demo</h2>
+    <div class="line">
+      <span>
+        <b>{st.demo ? "The demo is on" : "Try dialedin without Spotify"}</b>
+        <small>Simulated music at 30x speed, with no sound. The demo keeps pomos and schedules of its own, apart from yours.</small>
+      </span>
+      <button class="btn" onclick={() => setDemo(!st.demo)}>{st.demo ? "Leave the demo" : "Try the demo"}</button>
     </div>
   </section>
 

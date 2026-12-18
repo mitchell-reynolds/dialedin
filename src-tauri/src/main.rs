@@ -9,7 +9,7 @@
 mod bell;
 mod tray;
 
-use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, computer_names, launch_spotify_app, open_in_browser};
+use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, launch_spotify_app, open_link};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::broadcast::error::RecvError;
@@ -49,9 +49,9 @@ fn main() {
             let data_dir = app.path().app_data_dir()?;
             let core = App::new(AppOptions {
                 data_dir,
-                open_url: Arc::new(open_in_browser),
+                open_url: Arc::new(open_link),
                 launch_spotify: Arc::new(launch_spotify_app),
-                computer_names: computer_names(),
+                describe: None,
                 platform: std::env::consts::OS.to_string(),
             });
             app.manage(core.clone());
@@ -73,7 +73,6 @@ fn main() {
                     match &ev {
                         AppEvent::Bell => bell::ring(bell_path.as_deref()),
                         AppEvent::Snapshot { snapshot } => state.set(Some(snapshot.clone())),
-                        AppEvent::Status { status } if status.connection != "connected" => state.set(None),
                         _ => {}
                     }
                     let _ = handle.emit("dialedin-event", &ev);

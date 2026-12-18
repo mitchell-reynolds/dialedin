@@ -1,21 +1,25 @@
 //! What dialedin remembers between launches: saved pomos and schedules, the
-//! session being put together, settings, the Spotify Client ID. Plain JSON in the app data folder.
-//! Tokens live in a separate file readable only by the user.
+//! session being put together, the music that was added, settings. Plain JSON
+//! in the app data folder. Nothing in it is secret: dialedin holds no key to
+//! anyone's Spotify account.
 
-use crate::model::{Pomo, Preset, Schedule, Settings};
-use crate::spotify::auth::{DEFAULT_PORT, Tokens};
+use crate::model::{Pomo, Preset, Schedule, Settings, Source, SourceKind};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+const FILE: &str = "dialedin.json";
+/// What is made in demo mode plays music that only the demo has, so it is
+/// kept in a file of its own.
+const DEMO_FILE: &str = "demo.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppData {
     pub version: u32,
-    pub client_id: Option<String>,
-    pub redirect_port: u16,
+    /// The playlists, albums and artists the person added, newest first.
+    pub music: Vec<Source>,
     /// The aliases, here and in `model`, are the names used before 1.0.
     #[serde(alias = "splits")]
     pub pomos: Vec<Pomo>,
@@ -31,8 +35,7 @@ impl Default for AppData {
     fn default() -> Self {
         AppData {
             version: VERSION,
-            client_id: None,
-            redirect_port: DEFAULT_PORT,
+            music: Vec::new(),
             pomos: Vec::new(),
             schedules: Vec::new(),
             draft: Schedule::default(),
@@ -42,12 +45,23 @@ impl Default for AppData {
 }
 
 impl AppData {
-    /// Deep Work was 75/33 in version 1. Change it once, and only if it was never edited.
     fn upgraded(mut self) -> Self {
+        // Deep Work was 75/33 in version 1. Change it once, and only if it was never edited.
         if self.version < 2 {
             let is_old = |p: &&mut Preset| (p.name.as_str(), p.focus_min, p.recharge_min) == ("Deep work", 75, 33);
             if let Some(old) = self.settings.presets.iter_mut().find(is_old) {
                 *old = Settings::default().presets.remove(2);
+            }
+        }
+        // Before version 3 music was picked from the person's Spotify library.
+        // What their pomos play is the music they have now.
+        if self.version < 3 {
+            let sides = self.pomos.iter().flat_map(|p| [&p.focus, &p.recharge]);
+            for source in sides.filter_map(|side| side.source.as_ref()) {
+                let link = matches!(source.kind, SourceKind::Playlist | SourceKind::Album | SourceKind::Artist);
+                if link && !self.music.iter().any(|m| m.uri == source.uri) {
+                    self.music.push(source.clone());
+                }
             }
         }
         self.version = VERSION;
@@ -57,6 +71,7 @@ impl AppData {
 
 pub struct Store {
     dir: PathBuf,
+    file: &'static str,
     pub data: AppData,
 }
 
@@ -64,29 +79,32 @@ impl Store {
     /// Load from `dir`, starting fresh if nothing (or something unreadable) is there.
     pub fn load(dir: impl Into<PathBuf>) -> Store {
         let dir = dir.into();
-        let data = std::fs::read_to_string(dir.join("dialedin.json"))
+        // Before version 3 dialedin signed in to Spotify and kept the tokens
+        // here. Nothing uses them any more, and they should not lie around.
+        let _ = std::fs::remove_file(dir.join("auth.json"));
+        Self::read(dir, FILE)
+    }
+
+    /// The pomos and schedules made in demo mode.
+    pub fn load_demo(dir: impl Into<PathBuf>) -> Store {
+        Self::read(dir.into(), DEMO_FILE)
+    }
+
+    fn read(dir: PathBuf, file: &'static str) -> Store {
+        let data = std::fs::read_to_string(dir.join(file))
             .ok()
             .and_then(|s| serde_json::from_str::<AppData>(&s).ok())
             .unwrap_or_default()
             .upgraded();
-        Store { dir, data }
+        Store { dir, file, data }
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.file == DEMO_FILE
     }
 
     pub fn save(&self) -> io::Result<()> {
-        write_atomic(&self.dir.join("dialedin.json"), &serde_json::to_vec_pretty(&self.data)?, false)
-    }
-
-    pub fn load_tokens(&self) -> Option<Tokens> {
-        let s = std::fs::read_to_string(self.dir.join("auth.json")).ok()?;
-        serde_json::from_str(&s).ok()
-    }
-
-    pub fn save_tokens(&self, t: &Tokens) -> io::Result<()> {
-        save_tokens_in(&self.dir, t)
-    }
-
-    pub fn clear_tokens(&self) {
-        let _ = std::fs::remove_file(self.dir.join("auth.json"));
+        write_atomic(&self.dir.join(self.file), &serde_json::to_vec_pretty(&self.data)?)
     }
 
     pub fn dir(&self) -> &Path {
@@ -94,27 +112,15 @@ impl Store {
     }
 }
 
-pub fn save_tokens_in(dir: &Path, t: &Tokens) -> io::Result<()> {
-    write_atomic(&dir.join("auth.json"), &serde_json::to_vec(t)?, true)
-}
-
 /// Write to a temp file and rename, so a crash never leaves half a file.
-fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
     {
         use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let _ = private;
-        let mut f = opts.open(&tmp)?;
+        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -137,7 +143,7 @@ mod tests {
         let dir = tmp();
         let mut s = Store::load(&dir);
         assert_eq!(s.data, AppData::default());
-        s.data.client_id = Some("abc".into());
+        s.data.music.push(Source::liked());
         s.data.pomos.push(Pomo {
             id: "s1".into(),
             name: "Metal 45/15".into(),
@@ -155,7 +161,7 @@ mod tests {
         // Unknown and missing fields are fine (older or newer files).
         std::fs::write(dir.join("dialedin.json"), r#"{"client_id":"x","future_field":1}"#).unwrap();
         let s = Store::load(&dir);
-        assert_eq!(s.data.client_id.as_deref(), Some("x"));
+        assert_eq!((s.data.version, s.data.music.len()), (VERSION, 0));
         assert_eq!(s.data.settings.wind_down_secs, 150);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -231,26 +237,44 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_private_to_the_user() {
-        let dir = tmp();
-        let s = Store::load(&dir);
-        assert!(s.load_tokens().is_none());
-        let t = Tokens {
-            access_token: "a".into(),
-            refresh_token: Some("r".into()),
-            expires_at_ms: 5,
-            scope: String::new(),
+    fn music_from_before_links_is_what_the_pomos_play() {
+        let side = |uri: &str, kind: &str, name: &str| {
+            format!(
+                r#"{{"secs":1500,"order":"shuffle","source":{{"uri":"{uri}","kind":"{kind}","name":"{name}","total":40}}}}"#
+            )
         };
-        s.save_tokens(&t).unwrap();
-        assert_eq!(s.load_tokens(), Some(t));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join("auth.json")).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        s.clear_tokens();
-        assert!(s.load_tokens().is_none());
+        let pomo = |id: &str, focus: String, recharge: String| {
+            format!(r#"{{"id":"{id}","name":"{id}","focus":{focus},"recharge":{recharge}}}"#)
+        };
+        let old = format!(
+            r#"{{"version":2,"client_id":"x","redirect_port":8888,"pomos":[{},{}]}}"#,
+            pomo(
+                "a",
+                side("spotify:playlist:p1", "playlist", "Iron Hours"),
+                side("dialedin:liked", "liked", "Liked Songs")
+            ),
+            pomo(
+                "b",
+                side("spotify:album:a1", "album", "Flint Season"),
+                side("spotify:playlist:p1", "playlist", "Iron Hours")
+            ),
+        );
+        let data = upgrade(&old);
+        let names: Vec<&str> = data.music.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Iron Hours", "Flint Season"], "once each, and Liked Songs has no link");
+        assert_eq!(data.pomos[0].recharge.source.as_ref().unwrap().kind, SourceKind::Liked);
+
+        // Music that was removed since does not come back.
+        let later = old.replace(r#""version":2"#, r#""version":3,"music":[]"#);
+        assert!(upgrade(&later).music.is_empty());
+    }
+
+    #[test]
+    fn tokens_from_before_are_thrown_away() {
+        let dir = tmp();
+        std::fs::write(dir.join("auth.json"), r#"{"access_token":"a","refresh_token":"r"}"#).unwrap();
+        Store::load(&dir);
+        assert!(!dir.join("auth.json").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

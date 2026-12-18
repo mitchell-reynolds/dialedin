@@ -4,20 +4,20 @@
   // are open.
   import { dropzone } from "../lib/carry.svelte";
   import { addToSession, app, call, editPomo, live, pickFor, rearrangeSession, secsLeft, session, start } from "../lib/store.svelte";
-  import { clock, countdown, dur, span } from "../lib/time";
+  import { clock, countdown, span } from "../lib/time";
   import type { PhaseView } from "../lib/types";
   import Builder from "./Builder.svelte";
-  import Cover from "./Cover.svelte";
   import PomoBar, { type Item } from "./PomoBar.svelte";
   import Times from "./Times.svelte";
 
-  /** How many songs the queue shows. */
-  const QUEUE = 5;
+  /** How many of the blocks that follow are listed. */
+  const NEXT = 5;
 
   const s = $derived(session());
   const run = $derived(live());
   const cur = $derived(run ? run.phases[run.current] : null);
-  const next = $derived(run ? run.phases[run.current + 1] : undefined);
+  const later = $derived(run ? run.phases.slice(run.current + 1, run.current + 1 + NEXT) : []);
+  const next = $derived(later[0]);
 
   function left(p: PhaseView): number {
     if (s?.status === "done" || p.state === "upcoming") return 1;
@@ -75,17 +75,19 @@
       onmove={(at, to) => rearrangeSession(Number(items[at].key), to)}
       onremove={(at) => rearrangeSession(Number(items[at].key), null)}
     />
-    <section class="board-list" aria-label="Queue">
-      <h2>Queue</h2>
-      {#each (app.snap?.upcoming ?? []).slice(0, QUEUE) as t}
-        <div class="song">
-          <Cover src={t.image_url} name={t.album?.name ?? t.name} size={32} />
+    <section class="board-list" aria-label="Up next">
+      <h2>Up next</h2>
+      {#each later as p (p.index)}
+        <div class="block">
+          <i class="dot {p.kind}"></i>
           <span class="what">
-            <span class="name truncate">{t.name}</span>
-            <span class="sub truncate">{t.artists.map((a) => a.name).join(", ")}</span>
+            <span class="name truncate">{p.source.name}</span>
+            <span class="sub truncate">{p.kind === "focus" ? "Focus" : "Recharge"} Block, {minutes(p.end_ms - p.start_ms)} min</span>
           </span>
-          <span class="sub num">{dur(t.duration_ms)}</span>
+          <span class="sub num">{clock(p.start_ms)}</span>
         </div>
+      {:else}
+        <p class="sub">This is the last block of your session.</p>
       {/each}
     </section>
     <div class="board-side">
@@ -104,11 +106,22 @@
 
 <style>
   /* Small enough that all of them show in the smallest window. */
-  .song {
+  .block {
     display: flex;
     align-items: center;
     gap: 12px;
     min-height: 42px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    margin: 0 4px;
+    border-radius: 50%;
+    background: var(--focus);
+    flex: none;
+  }
+  .dot.recharge {
+    background: var(--recharge);
   }
   .what {
     display: flex;
