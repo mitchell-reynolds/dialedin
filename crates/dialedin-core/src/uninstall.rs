@@ -34,9 +34,30 @@ pub fn places(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The app that `exe` is run from, if it is one that can go to the Trash.
+/// A build run with `tauri dev` is no app.
+pub fn app_of(exe: &Path) -> Option<&Path> {
+    // dialedin.app/Contents/MacOS/dialedin
+    let app = exe.ancestors().nth(3).filter(|dir| dir.extension().is_some_and(|e| e == "app"))?;
+    // macOS runs an app that was never moved out of its download folder from a copy it cannot change.
+    (!app.components().any(|c| c.as_os_str() == "AppTranslocation")).then_some(app)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_installed_app_goes_to_the_trash() {
+        let app = |exe: &str| app_of(Path::new(exe)).map(|p| p.to_str().unwrap().to_string());
+        assert_eq!(
+            app("/Applications/dialedin.app/Contents/MacOS/dialedin").as_deref(),
+            Some("/Applications/dialedin.app")
+        );
+        assert_eq!(app("/Users/someone/dialedin/target/debug/dialedin"), None);
+        assert_eq!(app("/private/var/folders/ab/T/AppTranslocation/1F2E/d/dialedin.app/Contents/MacOS/dialedin"), None);
+        assert_eq!(app("/dialedin"), None);
+    }
 
     #[test]
     fn only_dialedins_own_things_are_listed() {

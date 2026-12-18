@@ -220,6 +220,8 @@ impl App {
             tracing::warn!("saved Spotify session could not be restored: {}", e.message);
             if e.code == "unauthorized" {
                 self.0.store.lock().unwrap().clear_tokens();
+            } else {
+                *self.0.auth_error.lock().unwrap() = Some(e.message);
             }
             self.emit_status().await;
         }
@@ -1034,6 +1036,18 @@ mod tests {
     fn app() -> (App, PathBuf) {
         let dir = std::env::temp_dir().join(crate::util::new_id("dialedin-app"));
         (App::new(options(&dir)), dir)
+    }
+
+    #[test]
+    fn an_ending_time_is_a_time_on_the_clock() {
+        for time in ["00:00", "9:05", "15:30", "23:59"] {
+            assert!(is_clock_time(time), "{time}");
+        }
+        for not in
+            ["", "12", "24:00", "12:60", "12:5", "123:00", "12:30:00", "+1:30", "1:+5", "-1:00", " 9:05", "ab:cd"]
+        {
+            assert!(!is_clock_time(not), "{not}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -656,6 +656,29 @@ async fn repeat_one_and_skip_phase_and_stop() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_start_that_fails_leaves_the_running_session_alone() {
+    let a: Vec<i64> = vec![210; 30];
+    let r = rig(&[("focus", true, &a), ("recharge", true, &a)]);
+    let plan = |name: &str| SessionPlan {
+        pomos: vec![pomo(name, ("focus", 30, 25), ("recharge", 30, 5), PlayOrder::InOrder)],
+        finish_at_ms: None,
+    };
+    r.h.send(Command::Start(plan("first"))).await.unwrap();
+    r.secs(30).await;
+    r.sim.fail_next(6);
+    let err = r.h.send(Command::Start(plan("second"))).await.unwrap_err();
+    assert!(matches!(err, EngineError::Spotify(SpotifyError::Network(_))));
+    r.sim.fail_next(0);
+    let s = r.snap();
+    let session = s.core.session.as_ref().unwrap();
+    assert_eq!(session.phases[0].pomo_name, "first");
+    assert_eq!(session.status, SessionStatus::Running);
+    // And a start that works still takes its place.
+    r.h.send(Command::Start(plan("second"))).await.unwrap();
+    assert_eq!(r.snap().core.session.as_ref().unwrap().phases[0].pomo_name, "second");
+}
+
+#[tokio::test(start_paused = true)]
 async fn pomos_can_be_added_to_a_running_session() {
     let a: Vec<i64> = vec![210; 30];
     let r = rig(&[("focus", true, &a), ("recharge", true, &a), ("other", true, &a)]);

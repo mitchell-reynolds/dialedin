@@ -1,7 +1,7 @@
 //! Taking dialedin off this Mac: what it saved, what macOS keeps for it, and
 //! the app itself.
 
-use dialedin_core::uninstall::{IDENTIFIERS, places};
+use dialedin_core::uninstall::{IDENTIFIERS, app_of, places};
 use std::path::Path;
 use std::process::Command;
 use tauri::Manager;
@@ -31,15 +31,10 @@ pub fn uninstall(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Move dialedin.app to the Trash. Where that fails, show it in Finder, to be
-/// dragged there. A build run with `tauri dev` is no app, and stays.
+/// dragged there.
 fn trash_the_app(home: &Path) {
     let Ok(exe) = std::env::current_exe() else { return };
-    // dialedin.app/Contents/MacOS/dialedin
-    let Some(app) = exe.ancestors().nth(3).filter(|dir| dir.extension().is_some_and(|e| e == "app")) else { return };
-    // macOS runs an app that was never moved out of its download folder from a copy it cannot change.
-    if app.components().any(|c| c.as_os_str() == "AppTranslocation") {
-        return;
-    }
+    let Some(app) = app_of(&exe) else { return };
     let name = app.file_stem().unwrap_or_default().to_string_lossy();
     let trashed = home.join(".Trash").join(format!("{name} {}.app", std::process::id()));
     if std::fs::rename(app, trashed).is_err() {

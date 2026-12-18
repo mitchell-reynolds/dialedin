@@ -10,6 +10,7 @@
 //! ```
 //!
 //! `--demo N` starts against the simulated Spotify at N times real speed.
+//! `--platform macos` shows what the window has for a Mac only.
 
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
@@ -86,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         launch_spotify: Arc::new(launch_spotify_app),
         computer_names: computer_names(),
         describe: None,
-        platform: "browser".into(),
+        platform: flag(&args, "--platform").unwrap_or_else(|| "browser".into()),
     });
     match flag(&args, "--demo").and_then(|r| r.parse::<f64>().ok()) {
         Some(rate) => app.start_demo(rate).await,

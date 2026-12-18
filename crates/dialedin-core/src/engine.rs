@@ -1353,10 +1353,6 @@ impl Engine {
         if phases.is_empty() {
             return Err(EngineError::Invalid("This session has nothing to play.".into()));
         }
-        // Restore the volume if an earlier session was fading.
-        if let Stage::Running(mut old) | Stage::Done(mut old) = std::mem::take(&mut self.stage) {
-            self.end_fade(&mut old).await;
-        }
         self.lists_work = true;
         let mut s = Session {
             id: self.next_session_id,
@@ -1372,8 +1368,12 @@ impl Engine {
             list_left: None,
         };
         self.next_session_id += 1;
+        // A session this one replaces stays until the new music plays.
         self.begin_phase(&mut s).await?;
-        self.stage = Stage::Running(s);
+        if let Stage::Running(mut old) | Stage::Done(mut old) = std::mem::replace(&mut self.stage, Stage::Running(s)) {
+            // Its fade would leave the new session quiet.
+            self.end_fade(&mut old).await;
+        }
         Ok(())
     }
 

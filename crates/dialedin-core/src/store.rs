@@ -71,6 +71,7 @@ pub struct Store {
 
 impl Store {
     /// Load from `dir`, starting fresh if nothing (or something unreadable) is there.
+    /// A file that cannot be read is kept, under the name `dialedin.bad`.
     pub fn load(dir: impl Into<PathBuf>) -> Store {
         Self::read(dir.into(), FILE)
     }
@@ -81,12 +82,15 @@ impl Store {
     }
 
     fn read(dir: PathBuf, file: &'static str) -> Store {
-        let data = std::fs::read_to_string(dir.join(file))
-            .ok()
-            .and_then(|s| serde_json::from_str::<AppData>(&s).ok())
-            .unwrap_or_default()
-            .upgraded();
-        Store { dir, file, data }
+        let path = dir.join(file);
+        let text = std::fs::read_to_string(&path).ok();
+        let data = text.as_deref().and_then(|s| serde_json::from_str::<AppData>(s).ok());
+        if text.is_some() && data.is_none() {
+            // The next save would write over it, and with it every pomo and schedule.
+            tracing::warn!("{} cannot be read. It is kept as a .bad file.", path.display());
+            let _ = std::fs::rename(&path, path.with_extension("bad"));
+        }
+        Store { dir, file, data: data.unwrap_or_default().upgraded() }
     }
 
     pub fn is_demo(&self) -> bool {
@@ -177,7 +181,11 @@ mod tests {
         assert_eq!(Store::load(&dir).data, s.data);
 
         std::fs::write(dir.join("dialedin.json"), "{not json").unwrap();
-        assert_eq!(Store::load(&dir).data, AppData::default());
+        let fresh = Store::load(&dir);
+        assert_eq!(fresh.data, AppData::default());
+        // What could not be read is still there after the next save.
+        fresh.save().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("dialedin.bad")).unwrap(), "{not json");
         // Unknown and missing fields are fine (older or newer files).
         std::fs::write(dir.join("dialedin.json"), r#"{"client_id":"x","future_field":1}"#).unwrap();
         let s = Store::load(&dir);

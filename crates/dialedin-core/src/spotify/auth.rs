@@ -173,19 +173,28 @@ async fn token_request(
     let status = resp.status();
     let body = resp.text().await.map_err(|e| AuthError::Network(e.to_string()))?;
     if !status.is_success() {
-        let detail = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| {
-                v.get("error_description").or_else(|| v.get("error")).and_then(|d| d.as_str()).map(str::to_string)
-            })
-            .unwrap_or_else(|| format!("HTTP {status}"));
-        return Err(AuthError::Rejected(detail));
+        return Err(refusal(status.as_u16(), &body));
     }
     parse_tokens(&body, old_refresh, now_ms)
 }
 
+/// Spotify says no to a sign-in with 400 or 401 (RFC 6749, section 5.2).
+/// Any other status is Spotify in trouble, and the sign-in still stands.
+fn refusal(status: u16, body: &str) -> AuthError {
+    let detail = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error_description").or_else(|| v.get("error")).and_then(|d| d.as_str()).map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    match status {
+        400 | 401 => AuthError::Rejected(detail),
+        _ => AuthError::Network(detail),
+    }
+}
+
 pub fn parse_tokens(body: &str, old_refresh: Option<&str>, now_ms: i64) -> Result<Tokens, AuthError> {
-    let t: TokenResponse = serde_json::from_str(body).map_err(|e| AuthError::Rejected(e.to_string()))?;
+    let t: TokenResponse = serde_json::from_str(body).map_err(|e| AuthError::Network(e.to_string()))?;
     Ok(Tokens {
         access_token: t.access_token,
         // Spotify only sometimes rotates the refresh token.
@@ -378,6 +387,16 @@ mod tests {
         assert_eq!(t.expires_at_ms, 3_601_000);
         let t = parse_tokens(r#"{"access_token":"a","expires_in":10,"refresh_token":"new"}"#, Some("old"), 0).unwrap();
         assert_eq!(t.refresh_token.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn only_a_plain_no_from_spotify_ends_the_sign_in() {
+        let no = r#"{"error":"invalid_grant","error_description":"Refresh token revoked"}"#;
+        assert_eq!(refusal(400, no), AuthError::Rejected("Refresh token revoked".into()));
+        assert_eq!(refusal(401, r#"{"error":"invalid_client"}"#), AuthError::Rejected("invalid_client".into()));
+        assert_eq!(refusal(503, "<html>Service Unavailable</html>"), AuthError::Network("HTTP 503".into()));
+        assert_eq!(refusal(429, ""), AuthError::Network("HTTP 429".into()));
+        assert!(matches!(parse_tokens("<html>", Some("old"), 0), Err(AuthError::Network(_))));
     }
 
     #[tokio::test]
