@@ -4,7 +4,7 @@
 
 {#if app.picking}
   <div class="pick" class:recharge={app.picking.side === "recharge"}>
-    <span>Choosing <b>{app.picking.side === "focus" ? "focus music" : "recharge sounds"}</b>. Press Use on a tile.</span>
+    <span>Choosing <b>{app.picking.side === "focus" ? "focus music" : "recharge sounds"}</b>. Open a playlist, album or artist, or press Use on any tile.</span>
     <span class="choices">
       {#if app.picking.side === "recharge"}<button class="btn" onclick={() => choose(SILENCE)}>Silence</button>{/if}
       <button class="btn" onclick={cancelPick}>Cancel</button>

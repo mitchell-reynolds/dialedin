@@ -1,37 +1,35 @@
 <script lang="ts">
-  // Start a schedule: it becomes the session. When that would end a running
-  // session, or drop pomos on the Session page that were never saved, it asks
-  // first, in place and in a few words.
-  import { app, start, startReplaces, type Setup } from "../lib/store.svelte";
+  // Start a schedule: it becomes the session. When that would end a session
+  // that is running, it asks first, in place and in a few words.
+  import { app, live, start } from "../lib/store.svelte";
+  import type { Schedule } from "../lib/types";
 
-  let { setup, big = false, disabled = false }: { setup: Setup; big?: boolean; disabled?: boolean } = $props();
+  let { schedule, primary = false, disabled = false }: { schedule: Schedule; primary?: boolean; disabled?: boolean } = $props();
   let asking = $state(false);
 
   // The second click of a double click lands where the next button appears.
   function ask(e: MouseEvent) {
     if (e.detail > 1) return;
-    if (startReplaces()) asking = true;
-    else void start(setup);
+    if (live()) asking = true;
+    else void start(schedule);
   }
 
   function confirm(e: MouseEvent) {
     if (e.detail > 1) return;
     asking = false;
-    void start(setup);
+    void start(schedule);
   }
 </script>
 
 <svelte:window onkeydown={(e) => asking && e.key === "Escape" && (asking = false)} />
 
-<span class="start" class:big>
+<span class="start">
   {#if asking}
     <span class="ask" role="alert">This replaces your current session.</span>
-    <span class="choices">
-      <button class="btn" class:big onclick={() => (asking = false)}>Cancel</button>
-      <button class="btn primary" class:big onclick={confirm}>Start new session</button>
-    </span>
+    <button class="btn" onclick={() => (asking = false)}>Cancel</button>
+    <button class="btn primary" onclick={confirm}>Start new session</button>
   {:else}
-    <button class="btn" class:primary={big} class:big disabled={disabled || app.starting} onclick={ask}>
+    <button class="btn" class:primary disabled={disabled || app.starting} onclick={ask}>
       {app.starting ? "Starting" : "Start schedule"}
     </button>
   {/if}
@@ -40,21 +38,12 @@
 <style>
   .start {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-  }
-  .start.big {
-    flex-direction: column;
-    align-items: flex-end;
+    justify-content: flex-end;
+    gap: 8px;
   }
   .ask {
     color: var(--bone);
-  }
-  .big .ask {
-    font-size: 14px;
-  }
-  .choices {
-    display: flex;
-    gap: 8px;
   }
 </style>

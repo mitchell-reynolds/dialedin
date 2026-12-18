@@ -14,8 +14,10 @@
   // A session or a schedule as a row of pomos, each a focus part and a
   // recharge part. What is still to come is bright, what is over is faint.
   // Click a part to pick it. Hold a pomo to lift it: sideways moves it, well
-  // below the bar deletes it.
+  // below the bar deletes it. A dashed box at the right end adds a pomo; with
+  // no pomos yet, the box is the whole row and says so.
   import { tick } from "svelte";
+  import Icon from "./Icon.svelte";
 
   let {
     items,
@@ -24,6 +26,8 @@
     onpick,
     onmove,
     onremove,
+    onadd,
+    blank = "",
   }: {
     items: Item[];
     /** What the bar is, for screen readers: "Session" or "Schedule". */
@@ -33,6 +37,10 @@
     /** `to` counts only the pomos that have not started. */
     onmove?: (at: number, to: number) => void;
     onremove?: (at: number) => void;
+    /** The box that adds a pomo was pressed. */
+    onadd?: (box: HTMLElement) => void;
+    /** What the box says while there are no pomos. */
+    blank?: string;
   } = $props();
 
   const GAP = 8;
@@ -43,7 +51,7 @@
   const AWAY_PX = 36;
 
   const first = $derived(items.findIndex((i) => !i.fixed));
-  let bar: HTMLElement;
+  let bar = $state<HTMLElement>();
   let lift = $state<{ at: number; to: number; dx: number; dy: number; away: boolean; settling: boolean } | null>(null);
   /** Where every pomo was when the lifted one left the bar. */
   let slots: { left: number; right: number; mid: number }[] = [];
@@ -51,7 +59,7 @@
   let swallow = false;
 
   function pickUp(at: number) {
-    slots = [...bar.children].map((c) => {
+    slots = [...bar!.children].map((c) => {
       const { offsetLeft: left, offsetWidth: width } = c as HTMLElement;
       return { left, right: left + width, mid: left + width / 2 };
     });
@@ -62,7 +70,7 @@
     if (!lift) return;
     const { at } = lift;
     const mid = slots[at].mid + dx;
-    const away = dy > bar.offsetHeight + AWAY_PX;
+    const away = dy > bar!.offsetHeight + AWAY_PX;
     let to = at;
     while (!away && to > first && mid < slots[to - 1].mid) to -= 1;
     while (!away && to < slots.length - 1 && mid > slots[to + 1].mid) to += 1;
@@ -150,40 +158,74 @@
   }
 </script>
 
-<div class="bar" class:sorting={lift} style:gap="{GAP}px" bind:this={bar} role="group" aria-label={label} onclickcapture={click}>
-  {#each items as item, at (item.key)}
-    {@const held = lift?.at === at ? lift : null}
-    <div
-      class="pomo"
-      class:movable={!item.fixed && onmove}
-      class:held
-      class:settling={held?.settling}
-      class:away={held?.away}
-      style:flex-grow={item.blocks.reduce((ms, b) => ms + b.ms, 0)}
-      style:translate={held ? `${held.dx}px ${held.dy}px` : lift ? `${aside(at)}px` : undefined}
-      role="presentation"
-      onpointerdown={(e) => press(e, at)}
-    >
-      {#each item.blocks as b, i}
-        <button
-          class="block {b.kind}"
-          style:flex-grow={b.ms}
-          style:--left="{b.left * 100}%"
-          disabled={b.left === 0 || !onpick}
-          title={[b.music, b.left > 0 && !item.fixed ? hint : ""].filter(Boolean).join(". ")}
-          aria-label="{b.kind === 'focus' ? 'Focus' : 'Recharge'}, {Math.round(b.ms / 60_000)} minutes, {b.music}"
-          onclick={() => onpick?.(at, i)}
-          onkeydown={(e) => key(e, at)}
-        ></button>
+<div class="strip">
+  {#if items.length}
+    <div class="bar" class:sorting={lift} style:gap="{GAP}px" bind:this={bar} role="group" aria-label={label} onclickcapture={click}>
+      {#each items as item, at (item.key)}
+        {@const held = lift?.at === at ? lift : null}
+        <div
+          class="pomo"
+          class:movable={!item.fixed && onmove}
+          class:held
+          class:settling={held?.settling}
+          class:away={held?.away}
+          style:flex-grow={item.blocks.reduce((ms, b) => ms + b.ms, 0)}
+          style:translate={held ? `${held.dx}px ${held.dy}px` : lift ? `${aside(at)}px` : undefined}
+          role="presentation"
+          onpointerdown={(e) => press(e, at)}
+        >
+          {#each item.blocks as b, i}
+            <button
+              class="block {b.kind}"
+              style:flex-grow={b.ms}
+              style:--left="{b.left * 100}%"
+              disabled={b.left === 0 || !onpick}
+              title={[b.music, b.left > 0 && !item.fixed ? hint : ""].filter(Boolean).join(". ")}
+              aria-label="{b.kind === 'focus' ? 'Focus' : 'Recharge'}, {Math.round(b.ms / 60_000)} minutes, {b.music}"
+              onclick={() => onpick?.(at, i)}
+              onkeydown={(e) => key(e, at)}
+            ></button>
+          {/each}
+        </div>
       {/each}
     </div>
-  {/each}
+  {/if}
+  {#if onadd}
+    <button class="add" class:wide={!items.length} title={items.length ? "Add a pomo" : undefined} aria-label="Add a pomo" onclick={(e) => onadd(e.currentTarget)}>
+      {#if items.length}<Icon name="plus" size={18} />{:else}{blank}{/if}
+    </button>
+  {:else if !items.length}
+    <div class="add wide">{blank}</div>
+  {/if}
 </div>
 
 <style>
+  .strip {
+    display: flex;
+    gap: 8px;
+    height: 64px;
+  }
   .bar {
     display: flex;
-    height: 64px;
+    flex: 1;
+    min-width: 0;
+  }
+  .add {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    flex: none;
+    border: 1px dashed var(--line-strong);
+    border-radius: 10px;
+    color: var(--ash);
+  }
+  .add.wide {
+    flex: 1;
+    padding: 0 12px;
+  }
+  button.add:hover {
+    border-color: rgba(250, 249, 245, 0.7);
+    color: var(--bone);
   }
   .pomo {
     display: flex;

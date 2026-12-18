@@ -1,17 +1,17 @@
 <script lang="ts">
-  // The Session page: the session that runs, how the last one went, or the
-  // pomos being put together for the next one. Those stay while other pages
-  // are open.
+  // The Session page: the session that runs, or how the last one went. With
+  // no session it is empty, and leads to the schedule a session starts from.
   import { dropzone } from "../lib/carry.svelte";
-  import { addToSession, app, call, editPomo, live, pickFor, rearrangeSession, secsLeft, session, start } from "../lib/store.svelte";
+  import { menuAt, menuUnder } from "../lib/menu.svelte";
+  import { addPomoMenu, addToSession, app, call, editPomo, live, newSchedule, pickFor, rearrangeSession, refOf, runAgain, secsLeft, session } from "../lib/store.svelte";
   import { clock, countdown, span } from "../lib/time";
   import type { PhaseView } from "../lib/types";
-  import Builder from "./Builder.svelte";
   import PomoBar, { type Item } from "./PomoBar.svelte";
   import Times from "./Times.svelte";
 
   /** How many of the blocks that follow are listed. */
   const NEXT = 5;
+  const FIVE_MIN = 300_000;
 
   const s = $derived(session());
   const run = $derived(live());
@@ -42,13 +42,18 @@
     pickFor({ target: "session", side: p.kind, index: p.index });
   }
 
+  function adjust(e: MouseEvent) {
+    const items = [
+      { label: "+5min", onpick: () => call("session.extend", { ms: FIVE_MIN }) },
+      { label: "-5min", disabled: secsLeft() * 1000 <= FIVE_MIN, onpick: () => call("session.extend", { ms: -FIVE_MIN }) },
+    ];
+    // From the keyboard there is no pointer to open it at.
+    if (e.type === "click") menuUnder(e.currentTarget as Element, "This block's time", items);
+    else menuAt(e, "This block's time", items);
+  }
+
   const focusDone = $derived(s?.phases.filter((p) => p.kind === "focus" && p.state === "done").length ?? 0);
   const minutes = (ms: number) => Math.round(ms / 60_000);
-
-  async function runAgain() {
-    await call("session.dismiss");
-    await start(app.draft);
-  }
 </script>
 
 {#if s && s.status === "done"}
@@ -65,15 +70,24 @@
     </div>
   </div>
 {:else if run && cur}
+  <!-- During a Focus Block pomos can be added, and nothing else about them changes. -->
+  {@const open = !run.locked}
   <div class="page board" use:dropzone={(ref) => addToSession(ref)}>
-    <Times now={countdown(secsLeft())} kind={cur.kind} then={next && { kind: next.kind, min: minutes(next.end_ms - next.start_ms) }} />
+    <Times
+      now={countdown(secsLeft())}
+      kind={cur.kind}
+      then={next && { kind: next.kind, min: minutes(next.end_ms - next.start_ms) }}
+      onadjust={adjust}
+      onnext={() => call("session.skip")}
+    />
     <PomoBar
       {items}
       label="Session"
-      hint="Click to change the music, hold to move the pomo, drag it down to delete it"
+      hint={open ? "Click to change the music, hold to move the pomo, drag it down to delete it" : ""}
       onpick={pickBlock}
-      onmove={(at, to) => rearrangeSession(Number(items[at].key), to)}
-      onremove={(at) => rearrangeSession(Number(items[at].key), null)}
+      onmove={open ? (at, to) => rearrangeSession(Number(items[at].key), to) : undefined}
+      onremove={open ? (at) => rearrangeSession(Number(items[at].key), null) : undefined}
+      onadd={(box) => addPomoMenu(box, (p) => addToSession(refOf.pomo(p)))}
     />
     <section class="board-list" aria-label="Up next">
       <h2>Up next</h2>
@@ -90,18 +104,16 @@
         <p class="sub">This is the last block of your session.</p>
       {/each}
     </section>
-    <div class="board-side">
-      {#if next}<button class="btn" onclick={() => call("session.skip")}>Go to {next.kind}</button>{/if}
-      {#if !run.anchored}<button class="btn" onclick={() => call("session.extend", { ms: 300_000 })}>+5 min</button>{/if}
-      <button class="btn" onclick={() => editPomo(undefined, "session")}>Add pomo</button>
-    </div>
     <div class="board-end">
       <p class="ends num">Session ends {clock(run.ends_at_ms)}</p>
       <button class="btn" onclick={() => call("session.stop")}>End session</button>
     </div>
   </div>
 {:else}
-  <Builder setup={app.draft} />
+  <div class="page board" use:dropzone={(ref) => addToSession(ref)}>
+    <Times now="0:00" then={{ kind: "recharge", min: 0 }} />
+    <PomoBar items={[]} label="Session" blank={app.pomos.length ? "Click or drag a pomo here" : "Make your first pomo to begin."} onadd={() => (app.pomos.length ? newSchedule() : editPomo(undefined, true))} />
+  </div>
 {/if}
 
 <style>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { carry, dropzone } from "../lib/carry.svelte";
-  import { addToSession, app, editPomo, go, live, openSchedule, pomosOf, refOf, setDemo } from "../lib/store.svelte";
+  import { addToSession, app, editPomo, go, isBrowsing, live, newSchedule, openSchedule, pomosOf, refOf } from "../lib/store.svelte";
   import type { Pomo, Schedule } from "../lib/types";
   import Brand from "./Brand.svelte";
   import Icon from "./Icon.svelte";
@@ -10,6 +10,8 @@
 
   const run = $derived(live());
   const at = $derived(app.route);
+  // The schedule being made is listed, without a name yet, until it is saved or emptied.
+  const making = $derived((at.name === "schedule" && at.id === "") || app.draft.pomos.length > 0);
 </script>
 
 <aside>
@@ -28,15 +30,22 @@
       <span>Session</span>
       {#if run}<i class="live {run.phases[run.current].kind}"></i>{/if}
     </button>
-    <button class="item" aria-current={at.name === "music" ? "page" : undefined} onclick={() => go({ name: "music" })}>
+    <button class="item" aria-current={isBrowsing() ? "page" : undefined} onclick={() => go({ name: "spotify" })}>
       <Icon name="library" />
-      <span>Music</span>
+      <span>Spotify</span>
     </button>
   </nav>
 
   <div class="saved">
-    <!-- A schedule is put together on the Session page, so its plus leads there. -->
-    <SideSection title="Schedules" items={app.schedules} empty="Saved schedules appear here." newLabel="New schedule" onnew={() => go({ name: "session" })} all={{ name: "schedules" }}>
+    <SideSection title="Schedules" items={app.schedules} empty={making ? "" : "Saved schedules appear here."} newLabel="New schedule" onnew={newSchedule} all={{ name: "schedules" }}>
+      {#snippet first()}
+        {#if making}
+          <button class="entry" class:on={at.name === "schedule" && at.id === ""} onclick={newSchedule}>
+            <span class="truncate">New schedule</span>
+            <Shape pomos={pomosOf(app.draft)} />
+          </button>
+        {/if}
+      {/snippet}
       {#snippet row(s: Schedule)}
         <button
           class="entry"
@@ -72,10 +81,7 @@
       <Icon name="settings" /><span>Settings</span>
     </button>
     {#if app.status?.demo}
-      <p class="demo">
-        Demo: simulated music at {app.snap?.rate ?? 1}x speed, no sound.
-        <button onclick={() => setDemo(false)}>Leave the demo</button>
-      </p>
+      <p class="demo">Demo: simulated music at {app.snap?.rate ?? 1}x speed, no sound.</p>
     {/if}
   </div>
 </aside>
@@ -176,12 +182,5 @@
     color: var(--ash);
     font-size: 12px;
     line-height: 1.4;
-  }
-  .demo button {
-    display: block;
-    margin-top: 4px;
-    color: var(--bone);
-    text-decoration: underline;
-    text-underline-offset: 2px;
   }
 </style>

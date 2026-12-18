@@ -13,6 +13,7 @@
     newLabel,
     onnew,
     all,
+    first,
     row,
   }: {
     title: string;
@@ -22,6 +23,8 @@
     onnew: () => void;
     /** The page with every item. */
     all: Route;
+    /** Something above the items. */
+    first?: Snippet;
     row: Snippet<[T]>;
   } = $props();
 
@@ -44,10 +47,11 @@
     <button class="icon-btn" onclick={onnew} title={newLabel} aria-label={newLabel}><Icon name="plus" size={16} /></button>
   </header>
   {#if !folded}
+    {@render first?.()}
     {#each items.slice(0, TOP) as item (item.id)}
       {@render row(item)}
     {:else}
-      <p>{empty}</p>
+      {#if empty}<p>{empty}</p>{/if}
     {/each}
     {#if items.length > TOP}
       <button class="more" aria-current={app.route.name === all.name ? "page" : undefined} onclick={() => go(all)}>Show more</button>
