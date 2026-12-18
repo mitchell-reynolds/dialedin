@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { MAX_SAVED, SILENCE, addToSession, app, closeEditor, deletePomo, live, pickFor, refOf, saveEditor, updateSettings } from "../lib/store.svelte";
-  import type { PhaseKind, Pomo, Preset, Source } from "../lib/types";
+  import { MAX_SAVED, SILENCE, app, closeEditor, deletePomo, pickFor, saveEditor, updateSettings } from "../lib/store.svelte";
+  import type { PhaseKind, Preset, Source } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Signature from "./Signature.svelte";
@@ -67,11 +67,6 @@
     changing = null;
   }
 
-  async function addSaved(p: Pomo) {
-    closeEditor();
-    await addToSession(refOf.pomo(p));
-  }
-
   async function remove() {
     await deletePomo(pomo.id);
     closeEditor();
@@ -79,14 +74,6 @@
 </script>
 
 <div class="page">
-  {#if ed.into === "session" && live() && app.pomos.length > 0}
-    <p class="muted">Add one of your pomos, or make a new one.</p>
-    <div class="saved">
-      {#each app.pomos as p (p.id)}
-        <button class="btn" onclick={() => addSaved(p)}><Signature pomo={p} size={16} inline />{p.name}</button>
-      {/each}
-    </div>
-  {/if}
   {#if !pomo.id && app.pomos.length >= MAX_SAVED}
     <p class="lede">You can keep up to {MAX_SAVED} pomos. Delete one to make a new one.</p>
     <div class="actions"><button class="btn big" onclick={closeEditor}>Back</button></div>
@@ -185,14 +172,6 @@
 <style>
   .page {
     max-width: 980px;
-  }
-  .saved {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin: 10px 0 30px;
-    padding-bottom: 30px;
-    border-bottom: 1px solid var(--line);
   }
   .head {
     display: flex;

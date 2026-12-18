@@ -6,21 +6,8 @@ import type { AppEvent } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export class RpcError extends Error {
-  code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-function toError(e: unknown): RpcError {
-  if (e instanceof RpcError) return e;
-  if (e && typeof e === "object" && "message" in e) {
-    const o = e as { code?: string; message: string };
-    return new RpcError(o.code ?? "error", String(o.message));
-  }
-  return new RpcError("error", String(e));
+function toError(e: unknown): Error {
+  return new Error(String(e && typeof e === "object" && "message" in e ? e.message : e));
 }
 
 export async function rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -40,7 +27,7 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
       body: JSON.stringify({ method, params }),
     });
   } catch {
-    throw new RpcError("network", "dialedin's engine is not reachable.");
+    throw new Error("dialedin's engine is not reachable.");
   }
   const body = await res.json();
   if (!body.ok) throw toError(body.error);

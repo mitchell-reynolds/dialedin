@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may listen for engine events, call the single rpc command, be dragged by its custom title area, and be zoomed.",
+  "description": "The main window may listen for engine events, call the rpc and uninstall commands, be dragged by its custom title area, and be zoomed.",
   "windows": ["main"],
   "permissions": ["core:default", "core:window:allow-start-dragging", "core:webview:allow-set-webview-zoom"]
 }

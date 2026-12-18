@@ -10,19 +10,16 @@
 //! ```
 //!
 //! `--demo N` starts against the simulated Spotify at N times real speed.
-//! Without it the server drives the Spotify app on this Mac, like the
-//! desktop app does.
-//!
-//! `--offline` keeps everything inside: links are written to the log and
-//! not opened, and Spotify is not asked what a pasted link is called. The
-//! end-to-end checks run that way.
+//! `--platform macos` shows what the window has for a Mac only.
 
-use axum::extract::State;
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use dialedin_core::app::{App, AppOptions, Describe, launch_spotify_app, open_link};
-use dialedin_core::spotify::link::Link;
+use dialedin_core::app::{App, AppOptions, computer_names, launch_spotify_app, open_in_browser};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,6 +59,14 @@ async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, 
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// A page on the web can point a name of its own at 127.0.0.1 and then call
+/// this server as its own site. So answer only to a name of this computer.
+async fn local_only(request: Request, next: Next) -> Result<Response, StatusCode> {
+    let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let name = host.rsplit_once(':').map_or(host, |(name, _port)| name);
+    if matches!(name, "127.0.0.1" | "localhost") { Ok(next.run(request).await) } else { Err(StatusCode::FORBIDDEN) }
+}
+
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
@@ -76,17 +81,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir =
         flag(&args, "--data-dir").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("dialedin-devserver"));
 
-    let offline = args.iter().any(|a| a == "--offline");
-    let open_url: Arc<dyn Fn(&str) + Send + Sync> =
-        if offline { Arc::new(|url| tracing::info!("not opened: {url}")) } else { Arc::new(open_link) };
-    let unnamed: Describe = Arc::new(|_: &Link| None);
-
     let app = App::new(AppOptions {
         data_dir,
-        open_url,
+        open_url: Arc::new(open_in_browser),
         launch_spotify: Arc::new(launch_spotify_app),
-        describe: offline.then_some(unnamed),
-        platform: "browser".into(),
+        computer_names: computer_names(),
+        describe: None,
+        platform: flag(&args, "--platform").unwrap_or_else(|| "browser".into()),
     });
     match flag(&args, "--demo").and_then(|r| r.parse::<f64>().ok()) {
         Some(rate) => app.start_demo(rate).await,
@@ -99,6 +100,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!("dialedin dev server on http://127.0.0.1:{port}");
-    axum::serve(listener, router.with_state(app)).await?;
+    axum::serve(listener, router.layer(middleware::from_fn(local_only)).with_state(app)).await?;
     Ok(())
 }

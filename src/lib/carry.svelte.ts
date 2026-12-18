@@ -13,14 +13,15 @@ const zones = new Map<Element, Take>();
 /** The one the pointer is over. It is marked `data-over` for the styles. */
 let over: Element | null = null;
 
-/** `use:dropzone={take}`: dropping a pomo or schedule here calls `take`. */
-export function dropzone(node: HTMLElement, take: Take) {
-  zones.set(node, take);
-  node.dataset.dropzone = "";
-  return {
-    update: (next: Take) => void zones.set(node, next),
-    destroy: () => void zones.delete(node),
+/** `use:dropzone={take}`: dropping a pomo or schedule here calls `take`. With none, nothing drops here. */
+export function dropzone(node: HTMLElement, take: Take | null) {
+  const update = (take: Take | null) => {
+    if (take) zones.set(node, take);
+    else zones.delete(node);
+    node.toggleAttribute("data-dropzone", !!take);
   };
+  update(take);
+  return { update, destroy: () => void zones.delete(node) };
 }
 
 function hover(el: Element | null) {

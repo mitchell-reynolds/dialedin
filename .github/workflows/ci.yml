@@ -9,6 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (engine, UI, end to end)
@@ -34,10 +37,13 @@ jobs:
           cargo clippy -p dialedin-core -p dialedin-devserver --all-targets -- -D warnings
       - name: Engine tests
         run: cargo test -p dialedin-core
+      - name: Build script, against fake tools
+        run: ./scripts/build.test.sh
       - name: End to end (real UI, real engine, simulated Spotify)
         run: |
           cargo build -p dialedin-devserver
           npm run e2e
+          npm run e2e:devices
       - uses: actions/upload-artifact@v4
         if: always()
         with:

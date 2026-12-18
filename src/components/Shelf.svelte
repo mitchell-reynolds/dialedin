@@ -1,8 +1,8 @@
 <script lang="ts">
   // Every saved schedule, or every saved pomo. The two lists are this one page
-  // with different things on it: open one to change it, add it to the session,
-  // or start a schedule from here.
-  import { MAX_SAVED, addToSession, app, editPomo, go, openSchedule, pomosOf, refOf, type Ref } from "../lib/store.svelte";
+  // with different things on it: open one, add it to the session that runs, or
+  // start a schedule from here.
+  import { MAX_SAVED, addToSession, app, editPomo, live, newSchedule, openSchedule, pomosOf, refOf, type Ref } from "../lib/store.svelte";
   import { span } from "../lib/time";
   import type { Pomo, Schedule } from "../lib/types";
   import Icon from "./Icon.svelte";
@@ -36,11 +36,11 @@
       ? {
           title: "Schedules",
           make: "New schedule",
-          empty: "Put pomos together on the Session page, then save them as a schedule.",
+          empty: "Saved schedules appear here.",
           items: app.schedules.map(
             (s): Shelved => ({ id: s.id, name: s.name, sub: aboutSchedule(s), ref: refOf.schedule(s), open: () => openSchedule(s), schedule: s }),
           ),
-          onmake: () => go({ name: "session" }),
+          onmake: newSchedule,
         }
       : {
           title: "Pomos",
@@ -66,8 +66,8 @@
           {#if item.pomo}<Signature pomo={item.pomo} size={19} />{:else if item.schedule}<Shape pomos={pomosOf(item.schedule)} width={44} />{/if}
         {/snippet}
         {#snippet actions()}
-          <button class="btn quiet" onclick={() => addToSession(item.ref)}>Add to session</button>
-          {#if item.schedule}<StartSchedule setup={{ kind: "schedule", schedule: item.schedule, endsAt: "" }} />{/if}
+          {#if live()}<button class="btn quiet" onclick={() => addToSession(item.ref)}>Add to session</button>{/if}
+          {#if item.schedule}<StartSchedule schedule={item.schedule} disabled={item.schedule.pomos.length === 0} />{/if}
         {/snippet}
       </Row>
     {:else}

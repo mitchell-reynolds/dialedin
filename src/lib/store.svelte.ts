@@ -2,10 +2,14 @@
 // these functions; nothing else talks to the backend.
 
 import { isTauri, listen, rpc } from "./backend";
+import { menuUnder } from "./menu.svelte";
 import { nextClockTime } from "./time";
 import type {
+  AlbumSummary,
   AppEvent,
+  ArtistSummary,
   PhaseKind,
+  PlaylistSummary,
   Pomo,
   Route,
   Schedule,
@@ -15,7 +19,7 @@ import type {
   Status,
 } from "./types";
 
-export interface Toast {
+interface Toast {
   id: number;
   level: "info" | "error";
   message: string;
@@ -24,25 +28,11 @@ export interface Toast {
 /** Choosing music for a side of the pomo being edited, or for block `index` of the running session. */
 export type Picking = { side: PhaseKind } & ({ target: "editor" } | { target: "session"; index: number });
 
-/**
- * Pomos being put together, on one of two pages that look the same. The
- * Session page keeps its own until they run, also while other pages are open.
- * A saved schedule's page changes that schedule, and nothing else, until its
- * Start button copies it into the session.
- */
-export interface Setup {
-  kind: "session" | "schedule";
-  /** On the Session page: pomos and a name, and no id. They are no schedule until they are saved as one. */
-  schedule: Schedule;
-  /** When the session has to end, "HH:MM", or empty. */
-  endsAt: string;
-}
-
-export interface Editor {
+interface Editor {
   /** Without an id until it is saved. */
   pomo: Pomo;
-  /** Where the pomo goes once it is saved: the session, the open schedule, or nowhere. */
-  into: Setup["kind"] | null;
+  /** Whether the pomo, once saved, is added where it was asked for: the schedule on the page, or the session. */
+  add: boolean;
   /** The page to go back to. */
   from: Route;
 }
@@ -62,17 +52,11 @@ export const refOf = {
 /** How many pomos, and how many schedules, can be saved. The core enforces it. */
 export const MAX_SAVED = 10;
 
-/** How fast the demo runs. */
-const DEMO_RATE = 30;
-
 /** No music at all. A Recharge Block can be silent, a Focus Block cannot. */
-export const SILENCE: Source = { uri: "dialedin:silence", kind: "silence", name: "Silence", image_url: null, subtitle: null };
-
-/** Where macOS keeps the switch that lets dialedin control Spotify. */
-export const AUTOMATION_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+export const SILENCE: Source = { uri: "dialedin:silence", kind: "silence", name: "Silence", image_url: null, subtitle: null, total: null };
 
 function blankSchedule(): Schedule {
-  return { id: "", name: "", pomos: [] };
+  return { id: "", name: "", pomos: [], ends_at: null };
 }
 
 export const app = $state({
@@ -87,11 +71,12 @@ export const app = $state({
   /** Newest first, as the core keeps them. */
   pomos: [] as Pomo[],
   schedules: [] as Schedule[],
-  /** What a block can play: Liked Songs, and the playlists, albums and artists added by link. */
+  /** Playlists, albums and artists added by their Spotify link, newest first. */
   music: [] as Source[],
-  draft: { kind: "session", schedule: blankSchedule(), endsAt: "" } as Setup,
-  /** The schedule whose page is open, or was last. */
-  open: null as Setup | null,
+  /** The schedule being made. It has no id and no name until it is saved. */
+  draft: blankSchedule(),
+  /** A copy of the saved schedule being changed. The schedule stays as it was until the copy is saved. */
+  edit: null as Schedule | null,
   editor: null as Editor | null,
   picking: null as Picking | null,
   toasts: [] as Toast[],
@@ -103,11 +88,9 @@ let snapAt = performance.now();
 let toastId = 0;
 let ticker: ReturnType<typeof setInterval> | undefined;
 let draftTimer: ReturnType<typeof setTimeout> | undefined;
-/** Schedules with a change on its way to the core, by id. */
-const saving = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** The engine's clock, extrapolated from the last snapshot. */
-export function engineNow(): number {
+function engineNow(): number {
   const s = app.snap;
   if (!s) return Date.now();
   return s.now_ms + (performance.now() - snapAt) * s.rate;
@@ -127,41 +110,33 @@ function takeSnapshot(s: Snapshot | null) {
   if (rateChanged || !ticker) startTicker();
 }
 
-function takeStatus(status: Status) {
-  const was = app.status;
-  app.status = status;
-  if (was && was.demo !== status.demo) void startOver();
-}
-
 /** Everything that is saved. */
 async function load() {
   app.pomos = await rpc<Pomo[]>("pomos.list");
   const known = (s: Schedule) => ({ ...s, pomos: s.pomos.filter((id) => app.pomos.some((p) => p.id === id)) });
   app.schedules = (await rpc<Schedule[]>("schedules.list")).map(known);
-  app.draft = { kind: "session", schedule: { ...known(await rpc<Schedule>("draft.get")), id: "" }, endsAt: "" };
+  app.draft = { ...known(await rpc<Schedule>("draft.get")), id: "", name: "" };
   app.music = await rpc<Source[]>("music.list");
-}
-
-/** The demo keeps pomos, schedules and music of its own: going in or out of it starts on a fresh Session page. */
-async function startOver() {
-  clearTimeout(draftTimer);
-  for (const t of saving.values()) clearTimeout(t);
-  saving.clear();
-  app.open = null;
-  app.editor = null;
-  goSession();
-  try {
-    await load();
-  } catch (e) {
-    toast("error", (e as Error).message);
-  }
 }
 
 function onEvent(e: AppEvent) {
   switch (e.type) {
-    case "status":
-      takeStatus(e.status);
+    case "status": {
+      const was = app.status?.connection;
+      app.status = e.status;
+      if (e.status.connection !== "connected") {
+        takeSnapshot(null);
+      } else if (was !== "connected") {
+        // The demo keeps pomos, schedules and music of its own, so what is saved is read again.
+        clearTimeout(draftTimer);
+        app.edit = null;
+        app.editor = null;
+        goSession();
+        load().catch((err: Error) => toast("error", err.message));
+        if (!e.status.settings.tutorial_seen) app.help = true;
+      }
       break;
+    }
     case "snapshot":
       takeSnapshot(e.snapshot);
       break;
@@ -181,7 +156,7 @@ export async function init() {
     app.status = await rpc<Status>("app.status");
     takeSnapshot(await rpc<Snapshot | null>("app.snapshot"));
     await load();
-    if (!app.status.settings.tutorial_seen) app.help = true;
+    if (app.status.connection === "connected" && !app.status.settings.tutorial_seen) app.help = true;
   } catch {
     app.offline = true;
   }
@@ -225,10 +200,16 @@ function sameRoute(a: Route, b: Route) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** The one place the page changes. Leaving the Music page ends picking. */
+const BROWSING: Route["name"][] = ["spotify", "liked", "playlist", "album", "artist"];
+
+export function isBrowsing(): boolean {
+  return BROWSING.includes(app.route.name);
+}
+
+/** The one place the page changes. Leaving the Spotify pages ends picking. */
 function show(route: Route) {
   app.route = route;
-  if (route.name !== "music") app.picking = null;
+  if (!isBrowsing()) app.picking = null;
 }
 
 export function go(route: Route) {
@@ -245,7 +226,7 @@ export function back() {
   show(to ?? { name: "session" });
 }
 
-export function goSession() {
+function goSession() {
   app.trail = [];
   show({ name: "session" });
 }
@@ -280,25 +261,57 @@ export function progressMs(): number {
   return Math.max(0, Math.min(pb.item.duration_ms, pb.progress_ms + (app.now - pb.fetched_at_ms)));
 }
 
-// ---- Music: what a block can play ----
+// ---- Sources ----
 
-export async function loadMusic() {
-  const music = await call<Source[]>("music.list", {}, true);
-  if (music) app.music = music;
-}
+export const sourceOf = {
+  playlist: (p: PlaylistSummary): Source => ({
+    uri: p.uri,
+    kind: "playlist",
+    name: p.name,
+    image_url: p.image_url ?? null,
+    subtitle: p.owner_name ?? null,
+    total: p.total ?? null,
+  }),
+  album: (a: AlbumSummary): Source => ({
+    uri: a.uri,
+    kind: "album",
+    name: a.name,
+    image_url: a.image_url ?? null,
+    subtitle: a.artists.map((x) => x.name).join(", "),
+    total: a.total ?? null,
+  }),
+  artist: (a: ArtistSummary): Source => ({
+    uri: a.uri,
+    kind: "artist",
+    name: a.name,
+    image_url: a.image_url ?? null,
+    subtitle: "Artist",
+    total: null,
+  }),
+  liked: (total?: number | null): Source => ({
+    uri: "dialedin:liked",
+    kind: "liked",
+    name: "Liked Songs",
+    image_url: null,
+    subtitle: "Your saved songs",
+    total: total ?? null,
+  }),
+};
+
+// ---- Music added by link ----
 
 /** Add the playlist, album or artist a pasted Spotify link leads to. True once it is added. */
 export async function addMusic(link: string): Promise<boolean> {
   const added = await call<{ source: Source; named: boolean }>("music.add", { link });
   if (!added) return false;
-  await loadMusic();
+  app.music = (await call<Source[]>("music.list", {}, true)) ?? app.music;
   // The pomos that play it show its name and cover as they are now.
   if (added.named) app.pomos = (await call<Pomo[]>("pomos.list", {}, true)) ?? app.pomos;
   toast("info", added.named ? `Added "${added.source.name}".` : "Added. Spotify did not tell its name: add the link again later to get it.");
   return true;
 }
 
-/** Take it off the Music page. Pomos that play it keep playing it. */
+/** Take it off the list. Pomos that play it keep playing it. */
 export async function removeMusic(source: Source) {
   if ((await call("music.remove", { uri: source.uri })) === undefined) return;
   app.music = app.music.filter((m) => m.uri !== source.uri);
@@ -306,8 +319,9 @@ export async function removeMusic(source: Source) {
 
 // ---- Player ----
 
-export async function play(source: Source) {
-  await call("player.play", { source });
+export async function play(source: Source, trackUri?: string) {
+  names[source.uri] = source.name;
+  await call("player.play", { source, track_uri: trackUri ?? null });
 }
 
 export async function togglePlay() {
@@ -315,18 +329,33 @@ export async function togglePlay() {
   await call(pb?.is_playing ? "player.pause" : "player.resume");
 }
 
-/** What the song is playing from: the running block's music, or else its album. Spotify does not say more. */
+/** Names of what was played, by uri. Null: Spotify was asked and does not say. */
+const names = $state<Record<string, string | null>>({});
+
+/** The playlist, album or artist behind the current song. */
 export function playingFrom(): string {
+  const pb = playback();
   const s = live();
   const block = s?.phases[s.current].source;
-  if (block && block.kind !== "silence") return block.name;
-  return playback()?.item?.album ?? "";
+  const uri = pb?.context_uri;
+  // Liked Songs play as a plain list of songs, so Spotify names no context.
+  if (block && (block.uri === uri || (block.kind === "liked" && !uri))) return block.name;
+  return (uri && names[uri]) || (pb?.item?.album?.name ?? "");
+}
+
+/** Find out what music started outside dialedin is called. */
+export async function learnName(uri: string) {
+  if (uri in names) return;
+  names[uri] = null;
+  names[uri] = (await call<string | null>("catalog.name", { uri }, true)) ?? null;
 }
 
 // ---- Pomos ----
 
-/** Open a pomo, or a new one that goes `into` the session or the open schedule once saved. */
-export function editPomo(pomo?: Pomo, into: Editor["into"] = null) {
+/** Open a pomo, or a new one. With `add`, saving it also adds it to the schedule on this page, or else to the session. */
+export function editPomo(pomo?: Pomo, add = false) {
+  // During a Focus Block a pomo can be made. None can be changed.
+  if (pomo && live()?.locked) return toast("info", "Pomos are locked in until this Focus Block ends.");
   const blank: Pomo = {
     id: "",
     name: "",
@@ -335,7 +364,7 @@ export function editPomo(pomo?: Pomo, into: Editor["into"] = null) {
     recharge: { secs: 15 * 60, source: null, order: "shuffle" },
   };
   const from = app.route.name === "editor" ? app.editor?.from : ($state.snapshot(app.route) as Route);
-  app.editor = { pomo: pomo ? ($state.snapshot(pomo) as Pomo) : blank, into, from: from ?? { name: "session" } };
+  app.editor = { pomo: pomo ? ($state.snapshot(pomo) as Pomo) : blank, add, from: from ?? { name: "session" } };
   go({ name: "editor" });
 }
 
@@ -356,8 +385,9 @@ export async function saveEditor() {
   const firstEver = app.pomos.length === 0;
   putFirst(app.pomos, saved);
   closeEditor();
-  if (ed.into === "schedule" && app.open) addTo(app.open, refOf.pomo(saved));
-  else if (ed.into === "session" || firstEver) await addToSession(refOf.pomo(saved));
+  const schedule = ed.add && ed.from.name === "schedule" ? changing(ed.from.id) : null;
+  if (schedule) addTo(schedule, refOf.pomo(saved));
+  else if (ed.add || firstEver) await addToSession(refOf.pomo(saved));
   else toast("info", `Saved "${saved.name}".`);
 }
 
@@ -368,15 +398,24 @@ function putFirst<T extends { id: string }>(list: T[], item: T) {
   else list.unshift(item);
 }
 
+/** Under the box that adds a pomo: the saved pomos to choose from, and a new one. */
+export function addPomoMenu(box: Element, add: (pomo: Pomo) => void) {
+  if (app.pomos.length === 0) return editPomo(undefined, true);
+  menuUnder(box, "Add a pomo", [
+    ...app.pomos.map((p) => ({ label: p.name, detail: `${Math.round(p.focus.secs / 60)}/${Math.round(p.recharge.secs / 60)}`, onpick: () => add(p) })),
+    { label: "New pomo", onpick: () => editPomo(undefined, true) },
+  ]);
+}
+
 export async function deletePomo(id: string) {
   if ((await call("pomos.delete", { id })) === undefined) return;
   app.pomos = app.pomos.filter((s) => s.id !== id);
-  for (const s of [app.draft.schedule, app.open?.schedule, ...app.schedules]) {
+  for (const s of [app.draft, app.edit, ...app.schedules]) {
     if (s) s.pomos = s.pomos.filter((p) => p !== id);
   }
 }
 
-// ---- Putting pomos together: the Session page and a schedule's page ----
+// ---- Schedules: the one being made, and the saved ones ----
 
 /** A schedule's pomos, filled in. */
 export function pomosOf(schedule: Schedule): Pomo[] {
@@ -389,128 +428,101 @@ function idsOf(ref: Ref): string[] {
   return pomosOf(app.schedules.find((s) => s.id === ref.id) ?? blankSchedule()).map((p) => p.id);
 }
 
-/** Keep a change: the Session page's pomos on disk, a schedule in the saved list. */
-function keep(setup: Setup) {
-  if (setup.kind === "session") {
-    clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => void call("draft.set", { draft: $state.snapshot(app.draft.schedule) }, true), 300);
-    return;
-  }
-  const schedule = { ...($state.snapshot(setup.schedule) as Schedule), name: setup.schedule.name.trim() };
-  // A schedule keeps its old name while the field is empty.
-  if (!schedule.name) return;
-  putFirst(app.schedules, schedule);
-  clearTimeout(saving.get(schedule.id));
-  saving.set(
-    schedule.id,
-    setTimeout(() => {
-      saving.delete(schedule.id);
-      void call("schedules.save", { schedule });
-    }, 300),
-  );
+/** What changes on the page of schedule `id`: the schedule being made, or the copy of a saved one that is being changed. */
+export function changing(id: string): Schedule | null {
+  if (id === "") return app.draft;
+  return app.edit?.id === id ? app.edit : null;
+}
+
+/** The schedule being made is kept on disk as it grows. A copy being changed is kept when it is saved. */
+function keep(schedule: Schedule) {
+  if (schedule.id !== "") return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => void call("draft.set", { draft: $state.snapshot(app.draft) }, true), 300);
 }
 
 /** Add a saved pomo, or a schedule's pomos, at the end. */
-export function addTo(setup: Setup, ref: Ref) {
-  setup.schedule.pomos.push(...idsOf(ref));
-  keep(setup);
+export function addTo(schedule: Schedule, ref: Ref) {
+  schedule.pomos.push(...idsOf(ref));
+  keep(schedule);
 }
 
 /** Move pomo `at`, or drop it when `to` is null. */
-export function rearrange(setup: Setup, at: number, to: number | null) {
-  const [id] = setup.schedule.pomos.splice(at, 1);
-  if (to != null) setup.schedule.pomos.splice(to, 0, id);
-  keep(setup);
+export function rearrange(schedule: Schedule, at: number, to: number | null) {
+  const [id] = schedule.pomos.splice(at, 1);
+  if (to != null) schedule.pomos.splice(to, 0, id);
+  keep(schedule);
 }
 
-export function rename(setup: Setup, name: string) {
-  setup.schedule.name = name;
-  keep(setup);
+export function newSchedule() {
+  go({ name: "schedule", id: "" });
 }
 
-/** Put a schedule's saved name back in its field, if the field was left empty. */
-export function settleName(setup: Setup) {
-  const saved = app.schedules.find((s) => s.id === setup.schedule.id);
-  if (setup.kind === "schedule" && saved && !setup.schedule.name.trim()) setup.schedule.name = saved.name;
-}
-
-/** The saved schedule called `name`, however it is capitalized. */
-export function scheduleNamed(name: string): Schedule | undefined {
-  const wanted = name.trim().toLowerCase();
-  return wanted ? app.schedules.find((s) => s.name.trim().toLowerCase() === wanted) : undefined;
-}
-
-/** Whether saving the Session page's pomos under their name would change anything. */
-export function draftChanged(): boolean {
-  const d = app.draft.schedule;
-  const saved = scheduleNamed(d.name);
-  return !saved || saved.name !== d.name.trim() || saved.pomos.join() !== d.pomos.join();
-}
-
-/**
- * Save the Session page's pomos as a schedule. The name decides which one: a
- * new name makes a new schedule and leaves every other one alone, the name of
- * a saved schedule updates that schedule.
- */
-export async function saveDraft() {
-  const d = app.draft.schedule;
-  const old = scheduleNamed(d.name);
-  if (old) {
-    // A change to it that is still on its way would undo this one.
-    clearTimeout(saving.get(old.id));
-    saving.delete(old.id);
-  }
-  const schedule: Schedule = { id: old?.id ?? "", name: d.name.trim(), pomos: [...d.pomos] };
-  const saved = await call<Schedule>("schedules.save", { schedule });
-  if (!saved) return;
-  putFirst(app.schedules, saved);
-  if (app.open?.schedule.id === saved.id) app.open.schedule = structuredClone(saved);
-  toast("info", old ? `Updated "${saved.name}".` : `Saved "${saved.name}".`);
-}
-
-/** Empty the Session page. */
-export function clearDraft() {
-  app.draft.schedule = blankSchedule();
-  app.draft.endsAt = "";
-  keep(app.draft);
-}
-
-/** Open a saved schedule's page. It keeps its changes from the last visit. */
 export function openSchedule(schedule: Schedule) {
-  if (app.open?.schedule.id !== schedule.id) {
-    app.open = { kind: "schedule", schedule: $state.snapshot(schedule) as Schedule, endsAt: "" };
-  }
   go({ name: "schedule", id: schedule.id });
 }
 
+/** Start changing a saved schedule, or stop and drop the changes. */
+export function editSchedule(schedule: Schedule | null) {
+  app.edit = schedule ? ($state.snapshot(schedule) as Schedule) : null;
+}
+
+/** Save the schedule being made, or the changes to a saved one, under `name`. True once it is saved. */
+export async function saveSchedule(from: Schedule, name: string): Promise<boolean> {
+  const before = app.schedules.find((s) => s.id === from.id);
+  const schedule: Schedule = { id: from.id, name: name.trim(), pomos: [...from.pomos], ends_at: before?.ends_at ?? null };
+  const saved = await call<Schedule>("schedules.save", { schedule });
+  if (!saved) return false;
+  putFirst(app.schedules, saved);
+  if (from.id === "") {
+    app.draft = blankSchedule();
+    keep(app.draft);
+    // Its own page takes the place of the page it was made on.
+    if (app.route.name === "schedule" && app.route.id === "") show({ name: "schedule", id: saved.id });
+  } else if (app.edit?.id === saved.id) {
+    app.edit = null;
+  }
+  toast("info", `Saved "${saved.name}".`);
+  return true;
+}
+
+/** Have a saved schedule's sessions end at a time of day, "HH:MM", or with null when its pomos do. */
+export async function setEndsAt(id: string, endsAt: string | null) {
+  const schedule = app.schedules.find((s) => s.id === id);
+  if (!schedule) return;
+  schedule.ends_at = endsAt;
+  await call("schedules.save", { schedule: $state.snapshot(schedule) });
+}
+
 export async function deleteSchedule(id: string) {
-  // A change still on its way would save it again.
-  clearTimeout(saving.get(id));
-  saving.delete(id);
   if ((await call("schedules.delete", { id })) === undefined) return;
   app.schedules = app.schedules.filter((s) => s.id !== id);
-  if (app.open?.schedule.id === id) {
-    app.open = null;
-    if (app.route.name === "schedule") goSession();
-  }
+  if (app.edit?.id === id) app.edit = null;
+  if (app.route.name === "schedule" && app.route.id === id) goSession();
 }
 
-/** Add to the end of the running session, or of the one on the Session page. */
+// ---- The session ----
+
+/**
+ * Add to the end of the running session. With no session running, a pomo goes
+ * into the schedule being made, and a schedule's own page opens: a session
+ * starts from a saved schedule.
+ */
 export async function addToSession(ref: Ref) {
-  const ids = idsOf(ref);
-  if (ids.length === 0) return;
   if (live()) {
-    const pomos = ids.map((id) => $state.snapshot(app.pomos.find((p) => p.id === id)) as Pomo);
-    if ((await call("session.append", { pomos })) === undefined) return;
-  } else {
-    app.draft.schedule.pomos.push(...ids);
-    keep(app.draft);
+    const pomos = idsOf(ref).map((id) => $state.snapshot(app.pomos.find((p) => p.id === id)) as Pomo);
+    if (pomos.length === 0 || (await call("session.append", { pomos })) === undefined) return;
+    // On the Session page the bar shows it.
+    if (app.route.name !== "session") toast("info", `Added "${ref.name}" to your session.`);
+    return;
   }
-  // On the Session page the bar shows it.
-  if (session() || app.route.name !== "session") toast("info", `Added "${ref.name}" to your session.`);
+  const schedule = ref.kind === "schedule" && app.schedules.find((s) => s.id === ref.id);
+  if (schedule) return openSchedule(schedule);
+  addTo(app.draft, ref);
+  newSchedule();
 }
 
-/** The same for a pomo of the running session. `to` counts only the pomos that have not started. */
+/** Move a pomo of the running session, or take it out when `to` is null. `to` counts only the pomos that have not started. */
 export async function rearrangeSession(entry: number, to: number | null) {
   const s = live();
   if (!s) return;
@@ -525,31 +537,31 @@ export async function rearrangeSession(entry: number, to: number | null) {
   if (ok === undefined) takeSnapshot((await call<Snapshot | null>("app.snapshot", {}, true)) ?? null);
 }
 
-export function planOf(setup: Setup, now = app.now): SessionPlan {
-  const pomos = pomosOf(setup.schedule).map((p) => $state.snapshot(p) as Pomo);
-  return { pomos, finish_at_ms: nextClockTime(setup.endsAt, now) };
+/** What a schedule runs: its pomos, and its ending time if it has one. */
+export function planOf(schedule: Schedule, now = app.now): SessionPlan {
+  const pomos = pomosOf(schedule).map((p) => $state.snapshot(p) as Pomo);
+  return { pomos, finish_at_ms: schedule.ends_at ? nextClockTime(schedule.ends_at, now) : null };
 }
 
-/** Whether starting a schedule throws a session away: one that runs, or pomos on the Session page that no schedule holds. */
-export function startReplaces(): boolean {
-  const mine = app.draft.schedule.pomos.join();
-  return !!live() || (mine !== "" && !app.schedules.some((s) => s.pomos.join() === mine));
-}
-
-/** Run the Session page's pomos, or a schedule. A schedule becomes the session, in place of any other. */
-export async function start(setup: Setup) {
+async function run(plan: SessionPlan) {
   app.starting = true;
-  const ok = await call("session.start", { plan: planOf(setup) });
+  const ok = await call("session.start", { plan });
   app.starting = false;
-  if (ok === undefined) return;
-  if (setup.kind === "schedule") {
-    // A copy of it: changing the session does not change the schedule.
-    app.draft.schedule = { ...($state.snapshot(setup.schedule) as Schedule), id: "" };
-    keep(app.draft);
-  }
-  setup.endsAt = "";
-  app.draft.endsAt = "";
-  goSession();
+  if (ok !== undefined) goSession();
+}
+
+/** Start a saved schedule. It becomes the session, in place of any other. */
+export async function start(schedule: Schedule) {
+  await run(planOf(schedule));
+}
+
+/** Run the pomos of the session that just ended once more. */
+export async function runAgain() {
+  const ended = session();
+  if (!ended) return;
+  const ids = [...new Map(ended.phases.map((p) => [p.entry, p.pomo_id])).values()];
+  const pomos = ids.flatMap((id) => app.pomos.find((p) => p.id === id) ?? []).map((p) => $state.snapshot(p) as Pomo);
+  await run({ pomos, finish_at_ms: null });
 }
 
 // ---- Picking music for a block ----
@@ -558,7 +570,7 @@ export function pickFor(picking: Picking) {
   if (picking.target === "session" && session()?.locked) {
     return toast("info", "Music is locked in until this Focus Block ends.");
   }
-  go({ name: "music" });
+  go({ name: "spotify" });
   app.picking = picking;
 }
 
@@ -580,15 +592,6 @@ export async function choose(source: Source) {
   }
 }
 
-// ---- The demo ----
-
-/** Go into the demo, where the music is simulated and time runs fast, or back out of it. */
-export async function setDemo(on: boolean) {
-  if ((await call(on ? "demo.start" : "demo.stop", on ? { rate: DEMO_RATE } : {})) === undefined) return;
-  const status = await call<Status>("app.status", {}, true);
-  if (status) takeStatus(status);
-}
-
 // ---- Settings ----
 
 export async function updateSettings(patch: Partial<Status["settings"]>) {
@@ -598,6 +601,16 @@ export async function updateSettings(patch: Partial<Status["settings"]>) {
   await call("settings.set", { settings }, true);
 }
 
+/** Take dialedin off this Mac, with everything it saved. The app quits. */
+export async function uninstall() {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uninstall");
+  } catch (e) {
+    toast("error", String(e));
+  }
+}
+
 export function closeHelp() {
   app.help = false;
   if (app.status && !app.status.settings.tutorial_seen) void updateSettings({ tutorial_seen: true });
@@ -605,7 +618,7 @@ export function closeHelp() {
 
 // ---- Bell (browser fallback; the desktop app plays a bundled sound) ----
 
-export function ringBell() {
+function ringBell() {
   try {
     const ctx = new AudioContext();
     const t0 = ctx.currentTime + 0.02;

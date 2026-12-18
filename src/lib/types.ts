@@ -5,6 +5,7 @@
 export type SourceKind = "playlist" | "album" | "artist" | "liked" | "silence";
 export type PlayOrder = "shuffle" | "in_order";
 export type PhaseKind = "focus" | "recharge";
+export type RepeatMode = "off" | "context" | "track";
 
 export interface Source {
   uri: string;
@@ -12,6 +13,7 @@ export interface Source {
   name: string;
   image_url?: string | null;
   subtitle?: string | null;
+  total?: number | null;
 }
 
 export interface Side {
@@ -34,6 +36,8 @@ export interface Schedule {
   id: string;
   name: string;
   pomos: string[];
+  /** The time its sessions end, "HH:MM". Without one they end when the pomos do. */
+  ends_at?: string | null;
 }
 
 export interface SessionPlan {
@@ -58,30 +62,47 @@ export interface Settings {
   tutorial_seen: boolean;
 }
 
-export interface Track {
-  uri: string;
+export interface ArtistRef {
+  id: string;
   name: string;
-  artist: string;
-  album: string;
-  duration_ms: number;
-  image_url?: string | null;
 }
 
-/** What the Spotify app on this Mac is doing. */
+export interface Track {
+  uri: string;
+  id: string;
+  name: string;
+  artists: ArtistRef[];
+  album?: { id: string; name: string } | null;
+  duration_ms: number;
+  image_url?: string | null;
+  explicit: boolean;
+  playable: boolean;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: string;
+  is_active: boolean;
+  volume_percent?: number | null;
+  supports_volume: boolean;
+  is_restricted: boolean;
+}
+
 export interface Playback {
+  device: Device;
   is_playing: boolean;
   progress_ms: number;
   item?: Track | null;
-  /** The Spotify app's own volume, 0 to 100. */
-  volume_percent: number;
+  context_uri?: string | null;
   shuffle: boolean;
-  repeat: boolean;
+  repeat: RepeatMode;
   fetched_at_ms: number;
 }
 
 export type LandingMode = "open" | "song" | "cut" | "final";
 
-export type NoticeCode = "not_running" | "not_allowed" | "not_installed" | "unsupported" | "no_answer" | "not_started" | "error";
+export type NoticeCode = "unauthorized" | "premium" | "no_device" | "rate_limited" | "network" | "error";
 
 export interface PhaseView {
   index: number;
@@ -115,21 +136,81 @@ export interface SessionView {
 }
 
 export interface Snapshot {
-  seq: number;
   now_ms: number;
   rate: number;
-  /** Null while the Spotify app is not open. */
   playback: Playback | null;
+  upcoming: Track[];
+  devices: Device[];
+  /** Which of `devices` is the Spotify app on this computer. */
+  here_device: string | null;
+  /** The device picked in dialedin: what plays next plays there. */
+  chosen_device: string | null;
+  /** The device the music is on its way to. */
+  moving_to: string | null;
   session: SessionView | null;
   notice: { code: NoticeCode; message: string } | null;
 }
 
+export interface UserProfile {
+  id: string;
+  name: string;
+  image_url?: string | null;
+}
+
 export interface Status {
-  /** True while the music is simulated. */
+  connection: "disconnected" | "connecting" | "connected";
   demo: boolean;
+  user: UserProfile | null;
+  client_id: string | null;
+  redirect_uri: string;
+  auth_url: string | null;
+  auth_error: string | null;
   settings: Settings;
   version: string;
   platform: string;
+}
+
+export interface PlaylistSummary {
+  id: string;
+  uri: string;
+  name: string;
+  description?: string | null;
+  owner_name?: string | null;
+  owner_id?: string | null;
+  image_url?: string | null;
+  total?: number | null;
+  readable: boolean;
+}
+
+export interface AlbumSummary {
+  id: string;
+  uri: string;
+  name: string;
+  artists: ArtistRef[];
+  image_url?: string | null;
+  year?: string | null;
+  total?: number | null;
+}
+
+export interface ArtistSummary {
+  id: string;
+  uri: string;
+  name: string;
+  image_url?: string | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  next?: string | null;
+}
+
+export interface SearchResults {
+  tracks: Track[];
+  artists: ArtistSummary[];
+  albums: AlbumSummary[];
+  playlists: PlaylistSummary[];
 }
 
 export interface PreviewBlock {
@@ -160,9 +241,14 @@ export type AppEvent =
 
 export type Route =
   | { name: "session" }
+  /** A saved schedule's page, or with an empty id the one being made. */
   | { name: "schedule"; id: string }
   | { name: "schedules" }
   | { name: "pomos" }
-  | { name: "music" }
+  | { name: "spotify" }
+  | { name: "liked" }
+  | { name: "playlist"; id: string }
+  | { name: "album"; id: string }
+  | { name: "artist"; id: string }
   | { name: "editor" }
   | { name: "settings" };

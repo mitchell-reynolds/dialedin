@@ -73,7 +73,7 @@ The New Pomo page starts from these. Right-click one to change it.
 
 ### Download
 
-Release builds are made by GitHub Actions when a version tag is pushed. If the [Releases page](https://github.com/mitchell-reynolds/dialedin/releases) has a `.dmg`, open it & drag dialedin to Applications.
+[Download dialedin.dmg](https://github.com/mitchell-reynolds/dialedin/releases/latest/download/dialedin.dmg), open it & drag dialedin to Applications. GitHub Actions builds it from `main`.
 
 The build is not notarized by Apple yet, so macOS blocks the first launch. Open System Settings, go to Privacy & Security, scroll down, & choose **Open Anyway**. If macOS says the app is damaged instead, run `xattr -cr /Applications/dialedin.app` in Terminal once.
 

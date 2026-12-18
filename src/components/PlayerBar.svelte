@@ -1,9 +1,8 @@
 <script lang="ts">
-  // What the Spotify app on this Mac is playing, and its controls. dialedin
-  // makes no sound of its own: every button here is passed on to Spotify.
-  import { app, call, go, live, playback, playingFrom, progressMs, secsLeft, togglePlay } from "../lib/store.svelte";
+  import { app, call, go, learnName, live, playback, playingFrom, progressMs, secsLeft, togglePlay } from "../lib/store.svelte";
   import { countdown, dur } from "../lib/time";
   import Cover from "./Cover.svelte";
+  import DeviceMenu from "./DeviceMenu.svelte";
   import Icon from "./Icon.svelte";
 
   const pb = $derived(playback());
@@ -11,13 +10,24 @@
   const pos = $derived(progressMs());
   const s = $derived(live());
   const phase = $derived(s ? s.phases[s.current] : null);
-  const from = $derived(playingFrom());
+  const volume = $derived(pb?.device.volume_percent ?? null);
+
+  $effect(() => {
+    const uri = pb?.context_uri;
+    if (uri && uri !== phase?.source.uri) void learnName(uri);
+  });
 
   function seek(e: MouseEvent) {
     if (!item) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     void call("player.seek", { ms: Math.round(p * item.duration_ms) });
+  }
+
+  function nextRepeat() {
+    const order = ["off", "context", "track"] as const;
+    const i = order.indexOf(pb?.repeat ?? "off");
+    void call("player.repeat", { mode: order[(i + 1) % 3] });
   }
 
   let volTimer: ReturnType<typeof setTimeout> | undefined;
@@ -31,16 +41,16 @@
 <footer>
   <div class="now">
     {#if item}
-      <Cover src={item.image_url} name={item.album || item.name} size={56} />
+      <Cover src={item.image_url} name={item.album?.name ?? item.name} size={56} />
       <div class="meta">
         <div class="title truncate">{item.name}</div>
-        <div class="sub truncate">{item.artist}</div>
-        {#if from}
-          <div class="sub from"><Icon name="spotify" size={14} /><span class="truncate">{from}</span></div>
+        <div class="sub truncate">{item.artists.map((a) => a.name).join(", ")}</div>
+        {#if playingFrom()}
+          <div class="sub from"><Icon name="spotify" size={14} /><span class="truncate">{playingFrom()}</span></div>
         {/if}
       </div>
     {:else}
-      <div class="idle muted">{pb ? "Nothing playing" : "Spotify is not open"}</div>
+      <div class="idle muted">{pb ? "Nothing playing" : "No device"}</div>
     {/if}
   </div>
 
@@ -50,12 +60,12 @@
         <Icon name="shuffle" size={17} />
       </button>
       <button class="icon-btn" disabled={!pb} onclick={() => call("player.previous")} title="Previous" aria-label="Previous"><Icon name="prev" /></button>
-      <button class="playpause" onclick={togglePlay} aria-label={pb?.is_playing ? "Pause" : "Play"}>
+      <button class="playpause" disabled={!pb && !item} onclick={togglePlay} aria-label={pb?.is_playing ? "Pause" : "Play"}>
         <Icon name={pb?.is_playing ? "pause" : "play"} size={18} />
       </button>
       <button class="icon-btn" disabled={!pb} onclick={() => call("player.next")} title="Skip song" aria-label="Next"><Icon name="next" /></button>
-      <button class="icon-btn" aria-pressed={pb?.repeat ?? false} disabled={!pb} onclick={() => call("player.repeat", { on: !pb?.repeat })} title="Repeat" aria-label="Repeat">
-        <Icon name="repeat" size={17} />
+      <button class="icon-btn" aria-pressed={(pb?.repeat ?? "off") !== "off"} disabled={!pb} onclick={nextRepeat} title="Repeat" aria-label="Repeat">
+        <Icon name={pb?.repeat === "track" ? "repeat_one" : "repeat"} size={17} />
       </button>
     </div>
     <div class="scrub">
@@ -71,10 +81,11 @@
     {#if phase && app.route.name !== "session"}
       <button class="chip figure {phase.kind}" onclick={() => go({ name: "session" })} title="Back to your session">{countdown(secsLeft())}</button>
     {/if}
-    {#if pb}
-      <div class="vol" title="Spotify's volume">
+    <DeviceMenu />
+    {#if volume != null && pb?.device.supports_volume}
+      <div class="vol" title="Volume">
         <Icon name="volume" size={17} />
-        <input type="range" min="0" max="100" value={pb.volume_percent} oninput={setVolume} aria-label="Volume" />
+        <input type="range" min="0" max="100" value={volume} oninput={setVolume} aria-label="Volume" />
       </div>
     {/if}
   </div>
@@ -138,7 +149,10 @@
     display: grid;
     place-items: center;
   }
-  .playpause:hover {
+  .playpause:disabled {
+    opacity: 0.4;
+  }
+  .playpause:hover:not(:disabled) {
     transform: scale(1.05);
   }
   .scrub {

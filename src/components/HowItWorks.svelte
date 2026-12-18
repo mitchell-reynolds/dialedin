@@ -1,74 +1,36 @@
 <script lang="ts">
+  // The words of this dialog are docs/How_dialedin_works.md, shown as written.
+  // They are the author's. Nothing here rewords them.
+  import words from "../../docs/How_dialedin_works.md?raw";
+  import { parse } from "../lib/markdown";
   import { call, closeHelp } from "../lib/store.svelte";
+
+  const blocks = parse(words);
+  const title = blocks.find((b) => b.level === 1)?.spans.map((s) => s.text).join("") ?? "";
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && closeHelp()} />
 
-{#snippet link(text: string, url: string)}<a
-    href={url}
-    onclick={(e) => {
-      e.preventDefault();
-      void call("app.open", { url });
-    }}>{text}</a
-  >{/snippet}
-
 <div class="scrim" role="presentation" onclick={closeHelp}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-label="How dialedin Works">
-  <h1>How dialedin Works</h1>
-  <p>
-    dialedin: a minimalist {@render link("pomodoro timer", "https://en.wikipedia.org/wiki/Pomodoro_Technique")} playing your favorite
-    focus music & recharging sounds, inspired by {@render link(
-      "deep work principles",
-      "https://en.wikipedia.org/wiki/Cal_Newport#Attention_management",
-    )}
-  </p>
-
-  <h2>Pomo = Focus Block + Recharge Block</h2>
-  <p>When each Block has its own distinct sound, you know what to do when the music changes</p>
-
-  <h2>Schedule = Pomo⁺</h2>
-  <p>
-    Pomodoros should work around your Schedule so you can be optimally productive. A Schedule is a saved set of Pomos, eg one
-    for Mondays. Editing a Schedule changes only that Schedule, until you press Start schedule
-  </p>
-
-  <h2>Session</h2>
-  <p>
-    Your Session is what runs now: a Schedule you started, or Pomos you put together on the Session page. Drag a Pomo or a
-    Schedule from the left onto it to add more. Starting a Schedule replaces your Session. A Session will end either when:
-    you complete all your Pomos; or, you specify your ending time
-  </p>
-  <p>At the very end of your Session, the music will gradually fade and an optional bell will ring</p>
-
-  <h2>Timer & Sound</h2>
-  <p>The Timer keeps going even if you pause your music. You’ll also see a Timer of your current active Block in your menu bar</p>
-  <p>
-    During your current active Focus Block, you may only ⏮️⏯️⏭️ but the current Sound is locked-in in dialedin. During Recharge
-    Blocks, you may make adjustments to current or upcoming Sounds
-  </p>
-  <p>
-    Within each Block, dialedin waits for a song to end so the current Block ends <em>roughly</em> on time. If no song ends
-    close enough, the music fades for a moment. Keep in mind the next Block starts playing when its time comes. This is
-    intentional to be a gentle reminder to Recharge or to Focus
-  </p>
-
-  <h2>Pomo Presets & Philosophy of Time</h2>
-  <p>Right-click to change a preset but we recommend sticking with our three</p>
-  <p>
-    The {@render link("Maker Schedule, Manager Schedule", "https://www.paulgraham.com/makersschedule.html")} is for faster cycle
-    times frequently present in startup or professional environments. Deep Work is our research-backed suggestion for your most
-    demanding tasks
-  </p>
-
-  <h2>Spotify</h2>
-  <p>
-    dialedin plays through the Spotify app on your Mac, with no sign-in. The first time, macOS asks whether dialedin may
-    control Spotify: choose Allow. You must keep Spotify open/hidden on the same Mac as dialedin
-  </p>
-  <p>
-    Add your music on the Music page: in Spotify choose Share, then Copy link, on a playlist, an album or an artist, and paste
-    it. Spotify Premium is not required, but without it ads play inside your Blocks
-  </p>
+<div class="sheet" role="dialog" aria-modal="true" aria-label={title}>
+  <div class="words">
+    {#each blocks as block}
+      <svelte:element this={block.level === 0 ? "p" : block.level === 1 ? "h1" : "h2"}>
+        {#each block.spans as span}
+          {#if span.url}
+            <a
+              href={span.url}
+              class:em={span.italic}
+              onclick={(e) => {
+                e.preventDefault();
+                void call("app.open", { url: span.url });
+              }}>{span.text}</a
+            >
+          {:else if span.italic}<em>{span.text}</em>{:else if span.bold && block.level === 0}<strong>{span.text}</strong>{:else}{span.text}{/if}
+        {/each}
+      </svelte:element>
+    {/each}
+  </div>
 
   <button class="btn primary big" onclick={closeHelp}>Got it</button>
 </div>
@@ -113,6 +75,9 @@
   }
   a {
     color: var(--recharge);
+  }
+  .em {
+    font-style: italic;
   }
   .btn {
     margin-top: 26px;
