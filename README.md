@@ -12,7 +12,7 @@ Built for builders, entrepreneurs, researchers, and creatives who love music and
 
 ## Download
 
-[Download dialedin.dmg](https://github.com/mitchell-reynolds/dialedin/releases/latest/download/dialedin.dmg)
+[Download the latest version](https://github.com/mitchell-reynolds/dialedin/releases/latest/download/dialedin.dmg)
 
 *Not notarized by Apple so macOS blocks the first launch*
 
