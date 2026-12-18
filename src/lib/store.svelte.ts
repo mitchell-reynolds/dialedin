@@ -354,6 +354,8 @@ export async function learnName(uri: string) {
 
 /** Open a pomo, or a new one. With `add`, saving it also adds it to the schedule on this page, or else to the session. */
 export function editPomo(pomo?: Pomo, add = false) {
+  // During a Focus Block a pomo can be made. None can be changed.
+  if (pomo && live()?.locked) return toast("info", "Pomos are locked in until this Focus Block ends.");
   const blank: Pomo = {
     id: "",
     name: "",

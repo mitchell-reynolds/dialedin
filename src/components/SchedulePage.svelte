@@ -53,7 +53,8 @@
   const endsAt = $derived(saved?.ends_at ?? null);
   /** What is in the field while it is no time of day. */
   let typed = $state<string | null>(null);
-  let preview = $state<Preview | null>(null);
+  /** How the pomos would run, and the ending time that was worked out for. */
+  let preview = $state<(Preview & { ends_at: string | null }) | null>(null);
   const halfMinute = $derived(Math.floor(app.now / 30_000));
 
   $effect(() => {
@@ -62,10 +63,11 @@
       preview = null;
       return;
     }
-    const plan = planOf({ ...shown, ends_at: endsAt }, halfMinute * 30_000);
+    const ends_at = endsAt;
+    const plan = planOf({ ...shown, ends_at }, halfMinute * 30_000);
     let stale = false;
     rpc<Preview>("session.preview", { plan })
-      .then((p) => !stale && (preview = p))
+      .then((p) => !stale && (preview = { ...p, ends_at }))
       .catch(() => {});
     return () => (stale = true);
   });
@@ -84,7 +86,8 @@
 
   const note = $derived.by(() => {
     if (typed != null) return "Use 24-hour time, like 17:00.";
-    if (!endsAt || !preview) return "";
+    // For a moment after the time changes, the preview is still of the old one.
+    if (!endsAt || !preview || preview.ends_at !== endsAt) return "";
     if (!preview.fits) return `${span(preview.nominal_ms / 1000)} of pomos will not fit. The session stops at ${endsAt} wherever it is.`;
     const percent = Math.round(preview.scale * 100);
     const early = (nextClockTime(endsAt, preview.start_ms) ?? 0) - preview.end_ms;

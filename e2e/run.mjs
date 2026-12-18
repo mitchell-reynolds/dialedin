@@ -488,6 +488,9 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   snap = await until("pomo added from the list", (x) => names(x).join() === "Iron Hours,Writing,Email,Reading,Writing");
   assert(snap.session.current === 0, "pomos can still be added during focus");
   await sessionItem.click();
+  await saved("Email").click();
+  await page.getByText("Pomos are locked in until this Focus Block ends.").waitFor();
+  assert((await page.getByLabel("Name").count()) === 0, "a saved pomo does not open to be changed during focus");
 
   console.log("the timer ignores a pause");
   await page.locator("footer").getByRole("button", { name: "Pause" }).click();
@@ -518,6 +521,11 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await next.click();
   await until("recharge", (x) => x.session.current === 1 && x.playback?.is_playing && playingFrom(x) === "Ambient Drift");
   assert((await next.getAttribute("data-tip")) === "Go to next Focus", "from a Recharge Block the second number goes to the next Focus Block");
+  await saved("Email").click();
+  await page.getByLabel("Name").waitFor();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await next.waitFor();
+  console.log("  ok  during recharge a saved pomo opens again");
   for (let i = 0; i < 3; i++) {
     await now.click({ button: "right" });
     await timeMenu.getByRole("menuitem", { name: "+5min" }).click();
