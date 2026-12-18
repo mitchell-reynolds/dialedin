@@ -276,6 +276,7 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   assert((await main.getByRole("textbox").count()) === 0, "nothing asks for a name while the schedule is being made");
   await button("Save schedule").click();
   await nameBox.fill("Monday");
+  await clearToasts();
   await shot("12-name-the-schedule");
   await nameBox.press("Enter");
   await saved("Monday").waitFor();
@@ -524,6 +525,8 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await until("fifteen minutes more", (x) => x.session.timer_ends_ms - x.now_ms > 30 * 60_000);
   await clearToasts();
   await shot("23-recharge");
+  // What follows needs this Recharge Block to last, on a slow machine too.
+  await rpc("session.extend", { ms: 90 * 60_000 });
 
   assert((await cursorOf(pomoAt(2))) === "grab", "during recharge the pomos that follow can be moved");
   await drag(2, -width, 0);
@@ -532,7 +535,7 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await drag(0, 0, 200);
   assert(names(await rpc("app.snapshot")).join() === "Iron Hours,Email,Writing,Reading,Writing", "the running pomo stays where it is");
   await drag(4, 0, 200);
-  await until("pomo deleted", (x) => names(x).join() === "Iron Hours,Email,Writing,Reading");
+  await until("the last pomo deleted", (x) => names(x).join() === "Iron Hours,Email,Writing,Reading");
   await pomoAt(3).locator("button").first().focus();
   await page.keyboard.press("Delete");
   await until("pomo deleted by the keyboard", (x) => names(x).join() === "Iron Hours,Email,Writing");
@@ -540,7 +543,7 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
   await until("pomo dragged in", (x) => names(x).join() === "Iron Hours,Email,Writing,Reading");
   for (const i of [3, 2]) {
     await drag(i, 0, 200);
-    await until("pomo deleted", (x) => names(x).length === i);
+    await until(`pomo ${i + 1} deleted`, (x) => names(x).length === i);
   }
 
   await pomoAt(0).locator("button").last().click();
