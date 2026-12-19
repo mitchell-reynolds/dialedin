@@ -8,8 +8,9 @@ pub fn ring(path: Option<&Path>) {
         tracing::warn!("bell sound is missing from the app bundle");
         return;
     };
-    let player = Command::new("afplay").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    if let Err(e) = player.spawn() {
+    let started =
+        Command::new("afplay").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Err(e) = started {
         tracing::warn!("the bell could not be played: {e}");
     }
 }
