@@ -146,7 +146,7 @@ await run("e2e", Number(process.env.DIALEDIN_E2E_PORT ?? 4748), async ({ page, b
 
   console.log("connect screen");
   await page.goto(base);
-  await page.getByRole("heading", { name: "Connect Spotify" }).waitFor();
+  await page.getByRole("heading", { name: "One-time Spotify Setup" }).waitFor();
   await shot("01-connect");
 
   console.log("how it works");
