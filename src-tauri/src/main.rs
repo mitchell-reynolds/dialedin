@@ -10,6 +10,7 @@ mod tray;
 mod uninstall;
 
 use dialedin_core::app::{App, AppEvent, AppOptions, RpcError, computer_names, launch_spotify_app, open_in_browser};
+use dialedin_core::engine::EngineEvent;
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::broadcast::error::RecvError;
@@ -72,7 +73,7 @@ fn main() {
                         Err(RecvError::Closed) => break,
                     };
                     match &ev {
-                        AppEvent::Bell => bell::ring(bell_path.as_deref()),
+                        AppEvent::Engine(EngineEvent::Bell) => bell::ring(bell_path.as_deref()),
                         AppEvent::Snapshot { snapshot } => state.set(Some(snapshot.clone())),
                         AppEvent::Status { status } if status.connection != "connected" => state.set(None),
                         _ => {}

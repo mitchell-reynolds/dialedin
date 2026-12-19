@@ -28,11 +28,6 @@ impl TrayState {
     }
 }
 
-/// Whole minutes left, like "24m". Nothing when no session runs.
-pub fn title(snap: &Snapshot, since: Duration) -> Option<String> {
-    Some(format!("{}m", snap.secs_left(since)?.max(0) / 60))
-}
-
 pub fn build(app: &AppHandle) -> tauri::Result<TrayState> {
     let state = TrayState::default();
     let open = MenuItemBuilder::with_id("open", "Open dialedin").build(app)?;
@@ -76,7 +71,9 @@ pub fn run_clock(app: AppHandle, state: TrayState) {
     tauri::async_runtime::spawn(async move {
         let mut shown: Option<String> = None;
         loop {
-            let text = state.get().and_then(|(snap, at)| title(&snap, at.elapsed()));
+            // Whole minutes left, like "24m". Nothing when no session runs.
+            let left = state.get().and_then(|(snap, at)| snap.secs_left(at.elapsed()));
+            let text = left.map(|secs| format!("{}m", secs.max(0) / 60));
             if text != shown {
                 if let Some(tray) = app.tray_by_id(TRAY_ID) {
                     let _ = tray.set_title(text.as_deref());

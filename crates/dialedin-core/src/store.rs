@@ -14,6 +14,7 @@ const FILE: &str = "dialedin.json";
 /// What is made in demo mode plays music that only the demo has, so it is
 /// kept in a file of its own.
 const DEMO_FILE: &str = "demo.json";
+const AUTH_FILE: &str = "auth.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -61,6 +62,13 @@ impl AppData {
         self.version = VERSION;
         self
     }
+
+    /// Settings, the Client ID and its port are the person's own, in the demo too.
+    fn share(&mut self, own: &AppData) {
+        self.settings = own.settings.clone();
+        self.client_id = own.client_id.clone();
+        self.redirect_port = own.redirect_port;
+    }
 }
 
 pub struct Store {
@@ -72,20 +80,24 @@ pub struct Store {
 impl Store {
     /// Load from `dir`, starting fresh if nothing (or something unreadable) is there.
     /// A file that cannot be read is kept, under the name `dialedin.bad`.
-    pub fn load(dir: impl Into<PathBuf>) -> Store {
-        Self::read(dir.into(), FILE)
-    }
-
-    /// The pomos and schedules made in demo mode.
-    pub fn load_demo(dir: impl Into<PathBuf>) -> Store {
-        Self::read(dir.into(), DEMO_FILE)
+    /// With `demo`, the pomos and schedules made in demo mode.
+    pub fn load(dir: impl Into<PathBuf>, demo: bool) -> Store {
+        let dir = dir.into();
+        if !demo {
+            return Self::read(dir, FILE);
+        }
+        let mut store = Self::read(dir.clone(), DEMO_FILE);
+        store.data.share(&Self::read(dir, FILE).data);
+        store
     }
 
     fn read(dir: PathBuf, file: &'static str) -> Store {
         let path = dir.join(file);
-        let text = std::fs::read_to_string(&path).ok();
-        let data = text.as_deref().and_then(|s| serde_json::from_str::<AppData>(s).ok());
-        if text.is_some() && data.is_none() {
+        let bytes = std::fs::read(&path);
+        let data = bytes.as_ref().ok().and_then(|b| serde_json::from_slice::<AppData>(b).ok());
+        // Bytes, not text: a file that is no longer UTF-8 is still a file to keep.
+        let there = !matches!(&bytes, Err(e) if e.kind() == io::ErrorKind::NotFound);
+        if there && data.is_none() {
             // The next save would write over it, and with it every pomo and schedule.
             tracing::warn!("{} cannot be read. It is kept as a .bad file.", path.display());
             let _ = std::fs::rename(&path, path.with_extension("bad"));
@@ -98,29 +110,34 @@ impl Store {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        write_atomic(&self.dir.join(self.file), &serde_json::to_vec_pretty(&self.data)?, false)
-    }
-
-    pub fn load_tokens(&self) -> Option<Tokens> {
-        let s = std::fs::read_to_string(self.dir.join("auth.json")).ok()?;
-        serde_json::from_str(&s).ok()
-    }
-
-    pub fn save_tokens(&self, t: &Tokens) -> io::Result<()> {
-        save_tokens_in(&self.dir, t)
-    }
-
-    pub fn clear_tokens(&self) {
-        let _ = std::fs::remove_file(self.dir.join("auth.json"));
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
+        write_atomic(&self.dir.join(self.file), &serde_json::to_vec_pretty(&self.data)?, false)?;
+        if self.is_demo() {
+            // What the demo shares with the person's own data is kept there too.
+            let mut own = Self::read(self.dir.clone(), FILE);
+            own.data.share(&self.data);
+            own.save()?;
+        }
+        Ok(())
     }
 }
 
-pub fn save_tokens_in(dir: &Path, t: &Tokens) -> io::Result<()> {
-    write_atomic(&dir.join("auth.json"), &serde_json::to_vec(t)?, true)
+/// The Spotify sign-in saved in `dir`, if there is one.
+pub fn load_tokens(dir: &Path) -> Option<Tokens> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(AUTH_FILE)).ok()?).ok()
+}
+
+pub fn save_tokens(dir: &Path, t: &Tokens) -> io::Result<()> {
+    write_atomic(&dir.join(AUTH_FILE), &serde_json::to_vec(t)?, true)
+}
+
+/// Tokens Spotify renewed replace the saved ones only while there are saved
+/// ones: a renewal that comes back after signing out signs nobody in again.
+pub fn renew_tokens(dir: &Path, t: &Tokens) -> io::Result<()> {
+    if dir.join(AUTH_FILE).exists() { save_tokens(dir, t) } else { Ok(()) }
+}
+
+pub fn clear_tokens(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(AUTH_FILE));
 }
 
 /// Write to a temp file and rename, so a crash never leaves half a file.
@@ -129,6 +146,8 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
+    // One left behind by a crash would keep the permissions it has.
+    let _ = std::fs::remove_file(&tmp);
     {
         use std::io::Write;
         let mut opts = std::fs::OpenOptions::new();
@@ -138,7 +157,6 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let _ = private;
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -160,7 +178,7 @@ mod tests {
     #[test]
     fn round_trips_and_survives_garbage() {
         let dir = tmp();
-        let mut s = Store::load(&dir);
+        let mut s = Store::load(&dir, false);
         assert_eq!(s.data, AppData::default());
         s.data.client_id = Some("abc".into());
         s.data.pomos.push(Pomo {
@@ -178,17 +196,21 @@ mod tests {
             ends_at: Some("17:00".into()),
         });
         s.save().unwrap();
-        assert_eq!(Store::load(&dir).data, s.data);
+        assert_eq!(Store::load(&dir, false).data, s.data);
 
         std::fs::write(dir.join("dialedin.json"), "{not json").unwrap();
-        let fresh = Store::load(&dir);
+        let fresh = Store::load(&dir, false);
         assert_eq!(fresh.data, AppData::default());
         // What could not be read is still there after the next save.
         fresh.save().unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("dialedin.bad")).unwrap(), "{not json");
+        // The same for a file that is no longer text at all.
+        std::fs::write(dir.join("dialedin.json"), [b'{', 0xff]).unwrap();
+        Store::load(&dir, false).save().unwrap();
+        assert_eq!(std::fs::read(dir.join("dialedin.bad")).unwrap(), [b'{', 0xff]);
         // Unknown and missing fields are fine (older or newer files).
         std::fs::write(dir.join("dialedin.json"), r#"{"client_id":"x","future_field":1}"#).unwrap();
-        let s = Store::load(&dir);
+        let s = Store::load(&dir, false);
         assert_eq!(s.data.client_id.as_deref(), Some("x"));
         assert_eq!(s.data.settings.wind_down_secs, 150);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -198,9 +220,9 @@ mod tests {
     fn upgrade(old: &str) -> AppData {
         let dir = tmp();
         std::fs::write(dir.join("dialedin.json"), old).unwrap();
-        let s = Store::load(&dir);
+        let s = Store::load(&dir, false);
         s.save().unwrap();
-        assert_eq!(Store::load(&dir).data, s.data);
+        assert_eq!(Store::load(&dir, false).data, s.data);
         std::fs::remove_dir_all(&dir).unwrap();
         s.data
     }
@@ -266,20 +288,54 @@ mod tests {
 
     #[test]
     fn tokens_are_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tmp();
-        let s = Store::load(&dir);
-        assert!(s.load_tokens().is_none());
+        assert!(load_tokens(&dir).is_none());
+        // A temp file a crash left behind, open to everyone, changes nothing.
+        std::fs::write(dir.join("auth.tmp"), "old").unwrap();
+        std::fs::set_permissions(dir.join("auth.tmp"), std::fs::Permissions::from_mode(0o644)).unwrap();
         let t = Tokens { access_token: "a".into(), refresh_token: Some("r".into()), expires_at_ms: 5 };
-        s.save_tokens(&t).unwrap();
-        assert_eq!(s.load_tokens(), Some(t));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join("auth.json")).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        s.clear_tokens();
-        assert!(s.load_tokens().is_none());
+        save_tokens(&dir, &t).unwrap();
+        assert_eq!(load_tokens(&dir), Some(t));
+        let mode = std::fs::metadata(dir.join("auth.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        clear_tokens(&dir);
+        assert!(load_tokens(&dir).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_renewal_that_comes_back_after_signing_out_signs_nobody_in() {
+        let dir = tmp();
+        let token = |a: &str| Tokens { access_token: a.into(), refresh_token: None, expires_at_ms: 5 };
+        renew_tokens(&dir, &token("late")).unwrap();
+        assert!(load_tokens(&dir).is_none());
+        save_tokens(&dir, &token("first")).unwrap();
+        renew_tokens(&dir, &token("renewed")).unwrap();
+        assert_eq!(load_tokens(&dir), Some(token("renewed")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_demo_shares_with_the_persons_own_data_has_one_home() {
+        let dir = tmp();
+        let mut own = Store::load(&dir, false);
+        own.data.client_id = Some("mine".into());
+        own.data.schedules.push(Schedule { id: "own".into(), ..Default::default() });
+        own.save().unwrap();
+
+        // The demo starts with the person's settings and Client ID, and none of their schedules.
+        let mut demo = Store::load(&dir, true);
+        assert_eq!((demo.data.client_id.as_deref(), demo.data.schedules.len()), (Some("mine"), 0));
+        // What is set in the demo is the person's own afterwards, and their schedules stay theirs.
+        demo.data.settings.bell = false;
+        demo.data.client_id = Some("changed".into());
+        demo.data.schedules.push(Schedule { id: "demo".into(), ..Default::default() });
+        demo.save().unwrap();
+        let ids = |s: Store| s.data.schedules.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+        let own = Store::load(&dir, false);
+        assert_eq!((own.data.settings.bell, own.data.client_id.as_deref()), (false, Some("changed")));
+        assert_eq!((ids(own), ids(Store::load(&dir, true))), (vec!["own".to_string()], vec!["demo".to_string()]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

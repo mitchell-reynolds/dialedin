@@ -9,11 +9,6 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Pseudo URI for the user's Liked Songs, which have no public context URI.
-pub const LIKED_URI: &str = "dialedin:liked";
-/// A block with no music.
-pub const SILENCE_URI: &str = "dialedin:silence";
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
@@ -42,9 +37,10 @@ pub struct Source {
 }
 
 impl Source {
+    /// Liked Songs have no link of their own at Spotify: this one is dialedin's.
     pub fn liked(total: Option<u32>) -> Self {
         Source {
-            uri: LIKED_URI.to_string(),
+            uri: "dialedin:liked".to_string(),
             kind: SourceKind::Liked,
             name: "Liked Songs".to_string(),
             image_url: None,
@@ -53,9 +49,10 @@ impl Source {
         }
     }
 
+    /// A block with no music.
     pub fn silence() -> Self {
         Source {
-            uri: SILENCE_URI.to_string(),
+            uri: "dialedin:silence".to_string(),
             kind: SourceKind::Silence,
             name: "Silence".to_string(),
             image_url: None,

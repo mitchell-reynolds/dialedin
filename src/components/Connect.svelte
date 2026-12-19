@@ -1,16 +1,12 @@
 <script lang="ts">
   import { app, call, toast } from "../lib/store.svelte";
-  import type { Side } from "../lib/types";
   import Brand from "./Brand.svelte";
   import Icon from "./Icon.svelte";
-  import Signature from "./Signature.svelte";
 
   const st = $derived(app.status!);
   let clientId = $state(app.status?.client_id ?? "");
   let busy = $state(false);
   const DASHBOARD = "https://developer.spotify.com/dashboard";
-  const side = (min: number): Side => ({ secs: min * 60, source: null, order: "shuffle" });
-  const SAMPLE = { focus: side(45), recharge: side(15) };
 
   async function copy(text: string, what: string) {
     try {
@@ -116,13 +112,6 @@
     font-size: 15px;
     line-height: 1.55;
     max-width: 44ch;
-  }
-  .sample {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-    color: var(--ash);
-    margin-top: 12px;
   }
   .setup {
     padding: 72px 64px;

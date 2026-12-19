@@ -80,7 +80,7 @@
   {:else}
   <div class="head">
     <Signature {pomo} size={52} />
-    <div class="titles">
+    <div class="titles stack">
       <input class="title" bind:value={pomo.name} placeholder="New pomo" aria-label="Name" maxlength="60" />
       <input class="about" bind:value={pomo.description} placeholder="Description (optional)" aria-label="Description" maxlength="140" />
     </div>
@@ -177,12 +177,6 @@
     display: flex;
     align-items: center;
     gap: 24px;
-  }
-  .titles {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
   }
   .titles input {
     border: 0;

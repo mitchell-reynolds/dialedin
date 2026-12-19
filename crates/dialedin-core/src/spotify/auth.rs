@@ -140,16 +140,6 @@ impl Login {
     }
 }
 
-pub async fn refresh(
-    http: &reqwest::Client,
-    client_id: &str,
-    refresh_token: &str,
-    now_ms: i64,
-) -> Result<Tokens, AuthError> {
-    let form = [("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", client_id)];
-    token_request(http, &form, Some(refresh_token), now_ms).await
-}
-
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
@@ -316,7 +306,8 @@ impl TokenSource {
 
     async fn refresh_locked(&self, t: &mut Tokens) -> Result<(), SpotifyError> {
         let Some(rt) = t.refresh_token.clone() else { return Err(SpotifyError::Unauthorized) };
-        match refresh(&self.http, &self.client_id, &rt, crate::clock::wall_ms()).await {
+        let form = [("grant_type", "refresh_token"), ("refresh_token", &rt), ("client_id", &self.client_id)];
+        match token_request(&self.http, &form, Some(&rt), crate::clock::wall_ms()).await {
             Ok(new) => {
                 *t = new;
                 (self.on_change)(t);

@@ -37,11 +37,8 @@ impl HttpSpotify {
         let mut refreshed = false;
         loop {
             let token = self.tokens.access_token().await?;
-            let mut rb = self.http.request(method.clone(), format!("{API}{path}")).bearer_auth(token);
-            if !query.is_empty() {
-                rb = rb.query(query);
-            }
-            rb = match &body {
+            let rb = self.http.request(method.clone(), format!("{API}{path}")).bearer_auth(token).query(query);
+            let rb = match &body {
                 Some(b) => rb.json(b),
                 // Spotify answers 411 to PUT/POST without a Content-Length.
                 None if method != Method::GET => rb.header(reqwest::header::CONTENT_LENGTH, "0").body(""),
@@ -469,7 +466,8 @@ fn paged<R, T>(p: RPage<R>, offset: u32, f: impl Fn(R) -> Option<T>) -> Page<T> 
     let raw_len = p.items.len() as u32;
     let items: Vec<T> = p.items.into_iter().flatten().filter_map(f).collect();
     let off = p.offset.unwrap_or(offset);
-    let next = if p.next.is_some() {
+    // An empty page that still names a next one would be asked for without end.
+    let next = if p.next.is_some() && raw_len > 0 {
         Some(p.cursors.and_then(|c| c.after).unwrap_or_else(|| (off + raw_len).to_string()))
     } else {
         None
@@ -498,10 +496,6 @@ pub fn parse_search(json: &str, me: Option<&str>) -> SearchResults {
     }
 }
 
-fn q(pairs: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
-    pairs.to_vec()
-}
-
 #[async_trait]
 impl SpotifyApi for HttpSpotify {
     async fn me(&self) -> Result<UserProfile> {
@@ -512,7 +506,7 @@ impl SpotifyApi for HttpSpotify {
     }
 
     async fn playback(&self) -> Result<Option<Playback>> {
-        let p: Option<RPlayback> = self.get("/me/player", &q(&[("additional_types", "track,episode".into())])).await?;
+        let p: Option<RPlayback> = self.get("/me/player", &[("additional_types", "track,episode".into())]).await?;
         Ok(p.and_then(playback))
     }
 
@@ -565,76 +559,68 @@ impl SpotifyApi for HttpSpotify {
     }
 
     async fn seek(&self, position_ms: i64) -> Result<()> {
-        self.command(Method::PUT, "/me/player/seek", &q(&[("position_ms", position_ms.max(0).to_string())]), None).await
+        self.command(Method::PUT, "/me/player/seek", &[("position_ms", position_ms.max(0).to_string())], None).await
     }
 
     async fn set_volume(&self, percent: u8) -> Result<()> {
-        self.command(Method::PUT, "/me/player/volume", &q(&[("volume_percent", percent.min(100).to_string())]), None)
-            .await
+        self.command(Method::PUT, "/me/player/volume", &[("volume_percent", percent.min(100).to_string())], None).await
     }
 
     async fn set_shuffle(&self, on: bool) -> Result<()> {
-        self.command(Method::PUT, "/me/player/shuffle", &q(&[("state", on.to_string())]), None).await
+        self.command(Method::PUT, "/me/player/shuffle", &[("state", on.to_string())], None).await
     }
 
     async fn set_repeat(&self, mode: RepeatMode) -> Result<()> {
-        self.command(Method::PUT, "/me/player/repeat", &q(&[("state", mode.as_str().to_string())]), None).await
+        self.command(Method::PUT, "/me/player/repeat", &[("state", mode.as_str().to_string())], None).await
     }
 
     async fn add_to_queue(&self, uri: &str) -> Result<()> {
-        self.command(Method::POST, "/me/player/queue", &q(&[("uri", uri.to_string())]), None).await
+        self.command(Method::POST, "/me/player/queue", &[("uri", uri.to_string())], None).await
     }
 
-    async fn my_playlists(&self, offset: u32, limit: u32) -> Result<Page<PlaylistSummary>> {
+    async fn my_playlists(&self, offset: u32) -> Result<Page<PlaylistSummary>> {
         let me = self.my_id().await;
-        let p: RPage<RPlaylist> = self
-            .need("/me/playlists", &q(&[("limit", limit.clamp(1, 50).to_string()), ("offset", offset.to_string())]))
-            .await?;
+        let p: RPage<RPlaylist> =
+            self.need("/me/playlists", &[("limit", "50".into()), ("offset", offset.to_string())]).await?;
         Ok(paged(p, offset, |x| playlist(x, me.as_deref())))
     }
 
     async fn playlist(&self, id: &str) -> Result<PlaylistSummary> {
         let me = self.my_id().await;
         let fields = "id,uri,name,description,images,collaborative,owner(id,display_name),items(total),tracks(total)";
-        let p: RPlaylist = self.need(&format!("/playlists/{id}"), &q(&[("fields", fields.into())])).await?;
+        let p: RPlaylist = self.need(&format!("/playlists/{id}"), &[("fields", fields.into())]).await?;
         playlist(p, me.as_deref()).ok_or(SpotifyError::NotFound)
     }
 
-    async fn playlist_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>> {
+    async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
         let p: RPage<REntry> = self
             .need(
                 &format!("/playlists/{id}/items"),
-                &q(&[
-                    ("limit", limit.clamp(1, 100).to_string()),
-                    ("offset", offset.to_string()),
-                    ("additional_types", "track".into()),
-                ]),
+                &[("limit", "100".into()), ("offset", offset.to_string()), ("additional_types", "track".into())],
             )
             .await?;
         Ok(paged(p, offset, entry_track))
     }
 
-    async fn liked_tracks(&self, offset: u32, limit: u32) -> Result<Page<Track>> {
-        let p: RPage<REntry> = self
-            .need("/me/tracks", &q(&[("limit", limit.clamp(1, 50).to_string()), ("offset", offset.to_string())]))
-            .await?;
+    async fn liked_tracks(&self, offset: u32) -> Result<Page<Track>> {
+        let p: RPage<REntry> =
+            self.need("/me/tracks", &[("limit", "50".into()), ("offset", offset.to_string())]).await?;
         Ok(paged(p, offset, entry_track))
     }
 
-    async fn saved_albums(&self, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
-        let p: RPage<RSavedAlbum> = self
-            .need("/me/albums", &q(&[("limit", limit.clamp(1, 50).to_string()), ("offset", offset.to_string())]))
-            .await?;
+    async fn saved_albums(&self, offset: u32) -> Result<Page<AlbumSummary>> {
+        let p: RPage<RSavedAlbum> =
+            self.need("/me/albums", &[("limit", "50".into()), ("offset", offset.to_string())]).await?;
         Ok(paged(p, offset, |s| s.album.and_then(album)))
     }
 
-    async fn followed_artists(&self, after: Option<String>, limit: u32) -> Result<Page<ArtistSummary>> {
-        let mut query = q(&[("type", "artist".into()), ("limit", limit.clamp(1, 50).to_string())]);
+    async fn followed_artists(&self, after: Option<String>) -> Result<Page<ArtistSummary>> {
+        let mut query = vec![("type", "artist".into()), ("limit", "50".into())];
         if let Some(a) = after {
             query.push(("after", a));
         }
         let f: RFollowing = self.need("/me/following", &query).await?;
-        Ok(f.artists.map(|p| paged(p, 0, artist)).unwrap_or_else(Page::empty))
+        Ok(paged(f.artists.unwrap_or_default(), 0, artist))
     }
 
     async fn album(&self, id: &str) -> Result<AlbumSummary> {
@@ -642,12 +628,9 @@ impl SpotifyApi for HttpSpotify {
         album(a).ok_or(SpotifyError::NotFound)
     }
 
-    async fn album_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>> {
+    async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
         let p: RPage<RTrack> = self
-            .need(
-                &format!("/albums/{id}/tracks"),
-                &q(&[("limit", limit.clamp(1, 50).to_string()), ("offset", offset.to_string())]),
-            )
+            .need(&format!("/albums/{id}/tracks"), &[("limit", "50".into()), ("offset", offset.to_string())])
             .await?;
         Ok(paged(p, offset, track))
     }
@@ -657,15 +640,15 @@ impl SpotifyApi for HttpSpotify {
         artist(a).ok_or(SpotifyError::NotFound)
     }
 
-    async fn artist_albums(&self, id: &str, offset: u32, limit: u32) -> Result<Page<AlbumSummary>> {
+    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<AlbumSummary>> {
         let p: RPage<RAlbum> = self
             .need(
                 &format!("/artists/{id}/albums"),
-                &q(&[
+                &[
                     ("include_groups", "album,single".into()),
-                    ("limit", limit.clamp(1, ARTIST_ALBUMS_MAX).to_string()),
+                    ("limit", ARTIST_ALBUMS_MAX.to_string()),
                     ("offset", offset.to_string()),
-                ]),
+                ],
             )
             .await?;
         Ok(paged(p, offset, album))
@@ -677,13 +660,13 @@ impl SpotifyApi for HttpSpotify {
             .request(
                 Method::GET,
                 "/search",
-                &q(&[
+                &[
                     ("q", query.to_string()),
                     ("type", "track,artist,album,playlist".into()),
                     // 10 is the maximum since February 2026.
                     ("limit", "10".into()),
                     ("offset", offset.to_string()),
-                ]),
+                ],
                 None,
             )
             .await?;
@@ -761,6 +744,8 @@ mod tests {
         assert_eq!(page.items.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["New Field", "Old Field"]);
         assert_eq!(page.total, 3);
         assert_eq!(page.next.as_deref(), Some("4"));
+        // The next page starts past this one, or there is none.
+        assert_eq!(parse_playlist_tracks(r#"{"items":[],"offset":20,"next":"more"}"#).next, None);
     }
 
     #[test]
@@ -829,6 +814,7 @@ mod tests {
             e(401, r#"{"error":{"status":401,"message":"The access token expired"}}"#),
             SpotifyError::Unauthorized
         );
+        assert_eq!(e(404, r#"{"error":{"status":404,"message":"Device not found"}}"#), SpotifyError::NoDevice);
         assert_eq!(map_error(429, "", Some(17)), SpotifyError::RateLimited(17));
         assert_eq!(e(404, r#"{"error":{"status":404,"message":"Not found."}}"#), SpotifyError::NotFound);
         assert!(

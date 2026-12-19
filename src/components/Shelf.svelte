@@ -66,7 +66,7 @@
           {#if item.pomo}<Signature pomo={item.pomo} size={19} />{:else if item.schedule}<Shape pomos={pomosOf(item.schedule)} width={44} />{/if}
         {/snippet}
         {#snippet actions()}
-          {#if live()}<button class="btn quiet" onclick={() => addToSession(item.ref)}>Add to session</button>{/if}
+          {#if live()}<button class="btn quiet" onclick={(e) => e.detail < 2 && addToSession(item.ref)}>Add to session</button>{/if}
           {#if item.schedule}<StartSchedule schedule={item.schedule} disabled={item.schedule.pomos.length === 0} />{/if}
         {/snippet}
       </Row>

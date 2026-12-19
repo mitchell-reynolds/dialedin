@@ -10,7 +10,7 @@ import { assert, run } from "./harness.mjs";
 await run("devices", Number(process.env.DIALEDIN_E2E_PORT ?? 4749), async ({ page, base, rpc, until, shot }) => {
   await page.goto(base);
   // The page has to be listening before the demo starts, or it never hears of it.
-  await page.getByRole("heading", { name: "Connect Spotify" }).waitFor();
+  await page.getByRole("heading", { name: "One-time Spotify Setup" }).waitFor();
   await rpc("demo.start", { rate: 1 });
   await page.getByRole("button", { name: "Got it" }).click();
   const [list] = (await rpc("library.playlists")).items;

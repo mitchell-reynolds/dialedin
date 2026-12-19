@@ -232,12 +232,6 @@ pub struct Page<T> {
     pub next: Option<String>,
 }
 
-impl<T> Page<T> {
-    pub fn empty() -> Self {
-        Page { items: Vec::new(), total: 0, offset: 0, next: None }
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct SearchResults {
     pub tracks: Vec<Track>,
@@ -294,17 +288,16 @@ pub trait SpotifyApi: Send + Sync {
     async fn add_to_queue(&self, uri: &str) -> Result<()>;
 
     // Library and catalog
-    async fn my_playlists(&self, offset: u32, limit: u32) -> Result<Page<PlaylistSummary>>;
+    async fn my_playlists(&self, offset: u32) -> Result<Page<PlaylistSummary>>;
     async fn playlist(&self, id: &str) -> Result<PlaylistSummary>;
-    async fn playlist_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>>;
-    async fn liked_tracks(&self, offset: u32, limit: u32) -> Result<Page<Track>>;
-    async fn saved_albums(&self, offset: u32, limit: u32) -> Result<Page<AlbumSummary>>;
-    async fn followed_artists(&self, after: Option<String>, limit: u32) -> Result<Page<ArtistSummary>>;
+    async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>>;
+    async fn liked_tracks(&self, offset: u32) -> Result<Page<Track>>;
+    async fn saved_albums(&self, offset: u32) -> Result<Page<AlbumSummary>>;
+    async fn followed_artists(&self, after: Option<String>) -> Result<Page<ArtistSummary>>;
     async fn album(&self, id: &str) -> Result<AlbumSummary>;
-    async fn album_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<Page<Track>>;
+    async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>>;
     async fn artist(&self, id: &str) -> Result<ArtistSummary>;
-    /// At most `ARTIST_ALBUMS_MAX` at a time.
-    async fn artist_albums(&self, id: &str, offset: u32, limit: u32) -> Result<Page<AlbumSummary>>;
+    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<AlbumSummary>>;
     async fn search(&self, query: &str, offset: u32) -> Result<SearchResults>;
 }
 

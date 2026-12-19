@@ -1,24 +1,24 @@
 <script lang="ts">
-  import { app, choose, play } from "../lib/store.svelte";
+  import { app, choose, go, play, routeOf } from "../lib/store.svelte";
   import type { Source } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
   // `onremove`: the tile was added by its link, and can be taken off again.
-  let { source, onopen, onremove }: { source: Source; onopen: () => void; onremove?: () => void } = $props();
+  let { source, onremove }: { source: Source; onremove?: () => void } = $props();
   const picking = $derived(app.picking);
 </script>
 
 <div class="tile">
-  <button class="open" onclick={onopen}>
+  <button class="open" onclick={() => go(routeOf(source))}>
     <Cover src={source.image_url} name={source.name} fluid round={source.kind === "artist"} icon={source.kind === "liked" ? "heart" : null} />
     <span class="name truncate">{source.name}</span>
     <span class="sub truncate">{source.subtitle ?? ""}</span>
   </button>
   {#if picking}
-    <button class="act pill light" onclick={() => choose(source)}>Use</button>
+    <button class="act pill light" onclick={(e) => e.detail < 2 && choose(source)}>Use</button>
   {:else}
-    <button class="act round" onclick={() => play(source)} aria-label="Play {source.name}"><Icon name="play" size={18} /></button>
+    <button class="act round" onclick={(e) => e.detail < 2 && play(source)} aria-label="Play {source.name}"><Icon name="play" size={18} /></button>
     {#if onremove}
       <button class="remove" onclick={onremove} title="Remove from dialedin" aria-label="Remove {source.name}"><Icon name="x" size={14} /></button>
     {/if}

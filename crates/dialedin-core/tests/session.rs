@@ -7,7 +7,7 @@ use dialedin_core::clock::Clock;
 use dialedin_core::engine::{
     self, BELL_GAP_MS, Command, EngineError, EngineEvent, EngineHandle, LandingMode, SessionStatus, Snapshot,
 };
-use dialedin_core::landing::Tolerance;
+use dialedin_core::landing;
 use dialedin_core::model::*;
 use dialedin_core::spotify::sim::Sim;
 use dialedin_core::spotify::{RepeatMode, SpotifyApi, SpotifyError};
@@ -113,7 +113,7 @@ fn phase_len(s: &Snapshot, i: usize) -> i64 {
 }
 
 fn in_window(len_ms: i64, nominal_ms: i64) -> bool {
-    let w = Tolerance::default().window(nominal_ms);
+    let w = landing::window(nominal_ms);
     // One second of slack for the switch lead and tick granularity.
     len_ms >= nominal_ms - w.early_ms - 1_000 && len_ms <= nominal_ms + w.late_ms + 1_000
 }
@@ -380,6 +380,22 @@ async fn when_spotify_goes_quiet_over_a_list_the_playlist_plays_on() {
     let s = r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
     assert_eq!(lists_sent(&r), 1);
     assert!((phase_len(&s, 0) - 25 * MIN).abs() <= 50, "focus ran {} ms", phase_len(&s, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_that_fails_does_not_turn_rearranging_back_on() {
+    let recharge: Vec<i64> = vec![180; 6];
+    let r = rig(&[("focus", true, &TRICKY), ("recharge", true, &recharge)]);
+    r.sim.lock_shuffle();
+    r.sim.break_lists();
+    r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap();
+    r.until(11 * 60, |_| lists_sent(&r) == 1).await;
+    r.secs(4).await;
+    r.sim.fail_next(6);
+    r.h.send(Command::Start(tricky_plan(PlayOrder::Shuffle))).await.unwrap_err();
+    r.sim.fail_next(0);
+    r.until(30 * 60, |s| s.core.session.as_ref().is_some_and(|x| x.current == 1)).await;
+    assert_eq!(lists_sent(&r), 1, "the session that was left running still sends no list");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1499,4 +1515,127 @@ async fn a_picked_device_that_will_not_play_gets_one_try() {
     r.h.send(play("focus")).await.unwrap();
     r.until(5, |s| on(s) == Some(SPEAKER)).await;
     assert!(r.sim.is_playing());
+}
+
+// ------------------------------------------------------------------
+// The end of a session, through an outage
+// ------------------------------------------------------------------
+
+/// A session run to 300 ms before its end, where the next `fails` calls to
+/// Spotify fail. Gives the bells and the toasts from then on.
+async fn end_in_an_outage(fails: u32) -> (Rig, Arc<Mutex<Vec<(i64, bool)>>>, Vec<String>) {
+    let r = two_lists();
+    let rang = bells(&r);
+    r.h.send(Command::Start(one_pomo(25, 5, 1, None))).await.unwrap();
+    r.until(40 * 60, at_block(1)).await;
+    let end = ends(&r.snap());
+    while r.clock.now_ms() < end - 300 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut events = r.h.subscribe();
+    r.sim.fail_next(fails);
+    r.secs(60).await;
+    let said = toasts(&mut events);
+    (r, rang, said)
+}
+
+async fn music_stops_before_the_bell_through(fails: u32) {
+    let (r, rang, said) = end_in_an_outage(fails).await;
+    assert!(done(&r.snap()));
+    assert!(!r.sim.is_playing(), "the music stopped");
+    assert_eq!(r.sim.volume(), Some(70), "the volume came back");
+    let rang = rang.lock().unwrap();
+    assert_eq!(rang.len(), 1);
+    assert!(!rang[0].1, "the bell rang into silence");
+    assert!(said.is_empty(), "{said:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_failed_call_as_the_session_ends_still_stops_the_music() {
+    music_stops_before_the_bell_through(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_failed_calls_as_the_session_ends_still_stop_the_music() {
+    music_stops_before_the_bell_through(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_that_cannot_be_stopped_at_the_end_is_said() {
+    // Three tries at the pause and three at the volume, all failing.
+    let (r, rang, said) = end_in_an_outage(6).await;
+    assert!(done(&r.snap()));
+    assert_eq!(rang.lock().unwrap().len(), 1);
+    assert_eq!(said, ["Spotify did not pause the music."]);
+}
+
+// ------------------------------------------------------------------
+// Liked Songs
+// ------------------------------------------------------------------
+
+/// The demo library, which has Liked Songs.
+fn demo() -> Rig {
+    let clock = Clock::virtual_at(T0, 1.0);
+    let sim = Arc::new(Sim::new(clock.clone(), 7));
+    let h = engine::spawn(sim.clone(), clock.clone(), Settings::default());
+    Rig { sim, h, clock }
+}
+
+fn play_liked(uri: Option<&str>) -> Command {
+    Command::PlaySource { source: Source::liked(None), order: Some(PlayOrder::InOrder), track_uri: uri.map(Into::into) }
+}
+
+/// How many songs were in the last list handed to Spotify.
+fn last_list(r: &Rig) -> usize {
+    r.sim.log().iter().rev().find_map(|l| l.strip_prefix("play uris[")?.strip_suffix(']')?.parse().ok()).unwrap()
+}
+
+async fn liked_uris(r: &Rig) -> Vec<String> {
+    let mut all = Vec::new();
+    loop {
+        let p = r.sim.liked_tracks(all.len() as u32).await.unwrap();
+        if p.items.is_empty() {
+            return all;
+        }
+        all.extend(p.items.into_iter().map(|t| t.uri));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_liked_while_the_app_runs_plays_when_clicked_and_in_the_next_session() {
+    let r = demo();
+    let liked = liked_uris(&r).await;
+    r.h.send(play_liked(Some(&liked[2]))).await.unwrap();
+    assert_eq!(r.sim.current_uri().as_deref(), Some(liked[2].as_str()));
+    let known = last_list(&r);
+
+    // A song liked after the app read Liked Songs.
+    let id = &r.sim.my_playlists(0).await.unwrap().items[0].id;
+    let tracks = r.sim.playlist_tracks(id, 0).await.unwrap().items;
+    let new = tracks.into_iter().map(|t| t.uri).find(|u| !liked.contains(u)).unwrap();
+    r.sim.like(&new);
+    r.h.send(play_liked(Some(&new))).await.unwrap();
+    assert_eq!(r.sim.current_uri().as_deref(), Some(new.as_str()), "the song clicked plays");
+
+    // A new session reads Liked Songs again.
+    let liked_side = Side { secs: 25 * 60, source: Some(Source::liked(None)), order: PlayOrder::InOrder };
+    let p = Pomo {
+        id: "x".into(),
+        name: "x".into(),
+        description: String::new(),
+        focus: liked_side.clone(),
+        recharge: liked_side,
+    };
+    r.h.send(Command::Start(SessionPlan { pomos: vec![p], finish_at_ms: None })).await.unwrap();
+    assert_eq!(last_list(&r), known + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_file_in_liked_songs_loads_no_song_twice() {
+    let r = demo();
+    let songs = liked_uris(&r).await.len();
+    assert!((51..200).contains(&songs), "more than one page, less than one list: {songs}");
+    r.sim.like("spotify:local:Someone:Something:Song:180");
+    r.h.send(play_liked(None)).await.unwrap();
+    assert_eq!(last_list(&r), songs);
 }

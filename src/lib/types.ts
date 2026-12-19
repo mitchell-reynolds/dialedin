@@ -75,7 +75,6 @@ export interface Track {
   album?: { id: string; name: string } | null;
   duration_ms: number;
   image_url?: string | null;
-  explicit: boolean;
   playable: boolean;
 }
 
@@ -100,8 +99,6 @@ export interface Playback {
   fetched_at_ms: number;
 }
 
-export type LandingMode = "open" | "song" | "cut" | "final";
-
 export type NoticeCode = "unauthorized" | "premium" | "no_device" | "rate_limited" | "network" | "error";
 
 export interface PhaseView {
@@ -109,11 +106,8 @@ export interface PhaseView {
   /** Which pomo of the session this is. It stays the same when pomos move. */
   entry: number;
   pomo_id: string;
-  pomo_name: string;
   kind: PhaseKind;
   source: Source;
-  order: PlayOrder;
-  nominal_ms: number;
   start_ms: number;
   end_ms: number;
   state: "done" | "current" | "upcoming";
@@ -126,12 +120,8 @@ export interface SessionView {
   current: number;
   started_at_ms: number;
   ends_at_ms: number;
-  anchored: boolean;
-  target_ms: number;
   /** What every countdown counts down to. */
   timer_ends_ms: number;
-  window: { early_ms: number; late_ms: number };
-  landing: { mode: LandingMode; at_ms: number | null; track_uri: string | null };
   locked: boolean;
 }
 
@@ -139,7 +129,6 @@ export interface Snapshot {
   now_ms: number;
   rate: number;
   playback: Playback | null;
-  upcoming: Track[];
   devices: Device[];
   /** Which of `devices` is the Spotify app on this computer. */
   here_device: string | null;
@@ -158,7 +147,7 @@ export interface UserProfile {
 }
 
 export interface Status {
-  connection: "disconnected" | "connecting" | "connected";
+  connection: "restoring" | "disconnected" | "connecting" | "connected";
   demo: boolean;
   user: UserProfile | null;
   client_id: string | null;
@@ -174,12 +163,9 @@ export interface PlaylistSummary {
   id: string;
   uri: string;
   name: string;
-  description?: string | null;
   owner_name?: string | null;
-  owner_id?: string | null;
   image_url?: string | null;
   total?: number | null;
-  readable: boolean;
 }
 
 export interface AlbumSummary {
@@ -213,17 +199,7 @@ export interface SearchResults {
   playlists: PlaylistSummary[];
 }
 
-export interface PreviewBlock {
-  kind: PhaseKind;
-  pomo_name: string;
-  entry: number;
-  start_ms: number;
-  end_ms: number;
-  nominal_ms: number;
-}
-
 export interface Preview {
-  blocks: PreviewBlock[];
   start_ms: number;
   end_ms: number;
   nominal_ms: number;

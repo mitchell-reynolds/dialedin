@@ -20,16 +20,17 @@
 
 <div class="list" role="list">
   {#each tracks as t, i (t.uri + i)}
-    <div class="row" class:playing={t.uri === nowUri} class:off={!t.playable} role="listitem" ondblclick={() => start(t)}>
-      <button class="idx num" onclick={() => start(t)} aria-label="Play {t.name}">
+    <!-- A double click on a button is that button pressed once, not the row's double click as well. -->
+    <div class="row" class:playing={t.uri === nowUri} class:off={!t.playable} role="listitem" ondblclick={(e) => (e.target as Element).closest("button") || start(t)}>
+      <button class="idx num" onclick={(e) => e.detail < 2 && start(t)} aria-label="Play {t.name}">
         <span class="n">{i + 1}</span><span class="p"><Icon name="play" size={14} /></span>
       </button>
       {#if covers}<Cover src={t.image_url} name={t.album?.name ?? t.name} size={36} />{/if}
-      <div class="meta">
+      <div class="stack">
         <span class="title truncate">{t.name}</span>
         <span class="artists truncate">{t.artists.map((a) => a.name).join(", ")}</span>
       </div>
-      <button class="icon-btn q" onclick={() => queue(t)} title="Add to queue" aria-label="Add {t.name} to queue"><Icon name="queue" size={17} /></button>
+      <button class="icon-btn q" onclick={(e) => e.detail < 2 && queue(t)} title="Add to queue" aria-label="Add {t.name} to queue"><Icon name="queue" size={17} /></button>
       <span class="d num">{dur(t.duration_ms)}</span>
     </div>
   {/each}
@@ -68,12 +69,6 @@
   }
   .row:hover .idx .p {
     display: block;
-  }
-  .meta {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
   }
   .title {
     color: #fff;

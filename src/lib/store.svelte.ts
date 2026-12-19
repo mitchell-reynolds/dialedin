@@ -298,6 +298,12 @@ export const sourceOf = {
   }),
 };
 
+/** The page that shows a source: a playlist, album or artist by the id that ends its uri, or else Liked Songs. */
+export function routeOf(source: Source): Route {
+  const kind = source.kind;
+  return kind === "playlist" || kind === "album" || kind === "artist" ? { name: kind, id: source.uri.split(":").pop()! } : { name: "liked" };
+}
+
 // ---- Music added by link ----
 
 /** Add the playlist, album or artist a pasted Spotify link leads to. True once it is added. */
@@ -374,13 +380,24 @@ export function closeEditor() {
   show(from);
 }
 
+/** Whether a save is on its way. A second press meanwhile, as from a double click, saves nothing more. */
+let saving = false;
+
+async function saveOnce<T>(method: string, params: Record<string, unknown>): Promise<T | undefined> {
+  if (saving) return undefined;
+  saving = true;
+  const saved = await call<T>(method, params);
+  saving = false;
+  return saved;
+}
+
 export async function saveEditor() {
   const ed = app.editor;
   if (!ed) return;
   // A pomo nobody named is called after its focus music.
   const name = ed.pomo.name.trim() || ed.pomo.focus.source?.name;
   const pomo = { ...$state.snapshot(ed.pomo), name };
-  const saved = await call<Pomo>("pomos.save", { pomo });
+  const saved = await saveOnce<Pomo>("pomos.save", { pomo });
   if (!saved) return;
   const firstEver = app.pomos.length === 0;
   putFirst(app.pomos, saved);
@@ -438,7 +455,11 @@ export function changing(id: string): Schedule | null {
 function keep(schedule: Schedule) {
   if (schedule.id !== "") return;
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => void call("draft.set", { draft: $state.snapshot(app.draft) }, true), 300);
+  draftTimer = setTimeout(writeDraft, 300);
+}
+
+function writeDraft() {
+  void call("draft.set", { draft: $state.snapshot(app.draft) }, true);
 }
 
 /** Add a saved pomo, or a schedule's pomos, at the end. */
@@ -471,12 +492,14 @@ export function editSchedule(schedule: Schedule | null) {
 export async function saveSchedule(from: Schedule, name: string): Promise<boolean> {
   const before = app.schedules.find((s) => s.id === from.id);
   const schedule: Schedule = { id: from.id, name: name.trim(), pomos: [...from.pomos], ends_at: before?.ends_at ?? null };
-  const saved = await call<Schedule>("schedules.save", { schedule });
+  const saved = await saveOnce<Schedule>("schedules.save", { schedule });
   if (!saved) return false;
   putFirst(app.schedules, saved);
   if (from.id === "") {
     app.draft = blankSchedule();
-    keep(app.draft);
+    // At once: quitting now must not leave the saved pomos in the schedule being made.
+    clearTimeout(draftTimer);
+    writeDraft();
     // Its own page takes the place of the page it was made on.
     if (app.route.name === "schedule" && app.route.id === "") show({ name: "schedule", id: saved.id });
   } else if (app.edit?.id === saved.id) {
@@ -490,8 +513,9 @@ export async function saveSchedule(from: Schedule, name: string): Promise<boolea
 export async function setEndsAt(id: string, endsAt: string | null) {
   const schedule = app.schedules.find((s) => s.id === id);
   if (!schedule) return;
+  const before = schedule.ends_at;
   schedule.ends_at = endsAt;
-  await call("schedules.save", { schedule: $state.snapshot(schedule) });
+  if ((await call("schedules.save", { schedule: $state.snapshot(schedule) })) === undefined) schedule.ends_at = before;
 }
 
 export async function deleteSchedule(id: string) {
